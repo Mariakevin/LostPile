@@ -1,304 +1,123 @@
 import json
 import os
+import stat
 import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
-from ledgepill import config
-from ledgepill.app import layer_shell_hint
-from ledgepill.services.brightness import BrightnessService
+from lostpile.core import config
 
 
 class ConfigTest(unittest.TestCase):
-    def test_merge_keeps_defaults_for_missing_keys(self):
-        merged = config._merge(config.DEFAULTS, {"margin_top": 20})
-        self.assertEqual(merged["margin_top"], 20)
-        self.assertEqual(merged["layer"], config.DEFAULTS["layer"])
-
-    def test_merge_is_deep_for_modules(self):
-        merged = config._merge(config.DEFAULTS, {"modules": {"music": False}})
-        self.assertFalse(merged["modules"]["music"])
-        self.assertTrue(merged["modules"]["battery"])
-
-    def test_defaults_survive_broken_config(self):
-        self.assertEqual(config._merge(config.DEFAULTS, {}), config.DEFAULTS)
-
-    def test_load_returns_deep_copy_of_defaults(self):
-        old_path = config.CONFIG_PATH
-        config.CONFIG_PATH = "/nonexistent/ledge-pill-test-config.json"
-        try:
-            loaded = config.load()
-            loaded["modules"]["music"] = False
-            self.assertTrue(config.DEFAULTS["modules"]["music"])
-        finally:
-            config.CONFIG_PATH = old_path
-
-    def test_load_falls_back_to_defaults_for_invalid_json(self):
-        with tempfile.NamedTemporaryFile("w", delete=False) as f:
-            f.write("{not valid json")
-            temp_path = f.name
-        try:
-            old_path = config.CONFIG_PATH
-            config.CONFIG_PATH = temp_path
-            self.assertEqual(config.load(), config.DEFAULTS)
-        finally:
-            config.CONFIG_PATH = old_path
-            os.unlink(temp_path)
-
-    def test_load_falls_back_to_defaults_for_non_mapping_config(self):
-        with tempfile.NamedTemporaryFile("w", delete=False) as f:
-            f.write('["not", "a", "dict"]')
-            temp_path = f.name
-        try:
-            old_path = config.CONFIG_PATH
-            config.CONFIG_PATH = temp_path
-            self.assertEqual(config.load(), config.DEFAULTS)
-        finally:
-            config.CONFIG_PATH = old_path
-            os.unlink(temp_path)
-
-    def test_save_normalizes_non_mapping_input(self):
-        with tempfile.NamedTemporaryFile("w", delete=False) as f:
-            temp_path = f.name
-        try:
-            old_path = config.CONFIG_PATH
-            config.CONFIG_PATH = temp_path
-            config.save(["bad", "payload"])
-            with open(temp_path) as f:
-                saved = json.load(f)
-            self.assertEqual(saved, config.DEFAULTS)
-        finally:
-            config.CONFIG_PATH = old_path
-            os.unlink(temp_path)
-
-    def test_load_sanitizes_malformed_field_types(self):
-        with tempfile.NamedTemporaryFile("w", delete=False) as f:
-            json.dump(
+    def test_xdg_paths_use_lost_pile_slug(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            with mock.patch.dict(
+                os.environ,
                 {
-                    "margin_top": "bad",
-                    "opacity": 9.9,
-                    "peek_seconds": -5,
-                    "layer": "unknown",
-                    "click_action": "unknown",
-                    "pill_faces": "not-a-list",
-                    "modules": "not-a-dict",
+                    "XDG_CONFIG_HOME": str(base / "cfg"),
+                    "XDG_CACHE_HOME": str(base / "cache"),
+                    "XDG_DATA_HOME": str(base / "data"),
                 },
-                f,
-            )
-            temp_path = f.name
-        try:
-            old_path = config.CONFIG_PATH
-            config.CONFIG_PATH = temp_path
-            loaded = config.load()
-            self.assertEqual(loaded["margin_top"], 0)
-            self.assertEqual(loaded["opacity"], 1.0)
-            self.assertEqual(loaded["peek_seconds"], 0.5)
-            self.assertEqual(loaded["layer"], "top")
-            self.assertEqual(loaded["click_action"], "wake")
-            self.assertEqual(loaded["pill_faces"], config.DEFAULTS["pill_faces"])
-            self.assertEqual(loaded["modules"], config.DEFAULTS["modules"])
-            for valid_act in ("wake", "expand", "cycle"):
+            ):
+                self.assertEqual(config.config_dir(), base / "cfg" / "lost-pile")
                 self.assertEqual(
-                    config._normalize({"click_action": valid_act})["click_action"],
-                    valid_act,
+                    config.config_path(), base / "cfg" / "lost-pile" / "config.json"
                 )
-        finally:
-            config.CONFIG_PATH = old_path
-            os.unlink(temp_path)
+                self.assertEqual(config.cache_dir(), base / "cache" / "lost-pile")
+                self.assertEqual(config.data_dir(), base / "data" / "lost-pile")
 
-    def test_boolean_settings_ignore_non_boolean_values(self):
-        loaded = config._normalize(
+    def test_load_missing_or_invalid_returns_defaults(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            self.assertEqual(config.load(base / "does-not-exist.json"), config.DEFAULTS)
+
+            corrupt = base / "corrupt.json"
+            corrupt.write_text("{not valid json", encoding="utf-8")
+            self.assertEqual(config.load(corrupt), config.DEFAULTS)
+
+            non_dict = base / "list.json"
+            non_dict.write_text('["not", "a", "dict"]', encoding="utf-8")
+            self.assertEqual(config.load(non_dict), config.DEFAULTS)
+
+    def test_normalize_sanitizes_types_bounds_and_colors(self):
+        out = config.normalize(
             {
-                "idle_clock": "false",
+                "margin_top": 999,
+                "overlap_panel": "false",
+                "layer": "bottom",
+                "monitor": 123,
+                "opacity": float("nan"),
                 "clock_24h": 0,
-                "ai_system_control": "nope",
-                "modules": {"music": "false", "battery": False},
+                "accent": "#AAFF00; background: red",
             }
         )
-        self.assertTrue(loaded["idle_clock"])
-        self.assertTrue(loaded["clock_24h"])
-        self.assertFalse(loaded["ai_system_control"])
-        self.assertTrue(loaded["modules"]["music"])
-        self.assertFalse(loaded["modules"]["battery"])
+        self.assertEqual(out["margin_top"], 200)
+        self.assertIs(out["overlap_panel"], True)
+        self.assertEqual(out["layer"], "top")
+        self.assertEqual(out["monitor"], "")
+        self.assertEqual(out["opacity"], config.DEFAULTS["opacity"])
+        self.assertIs(out["clock_24h"], True)
+        self.assertEqual(out["accent"], config.DEFAULTS["accent"])
 
-    def test_new_visual_toggle_defaults_and_normalization(self):
-        for key in ("status_ring", "ambient_tint", "activity_queue"):
-            self.assertIn(key, config.DEFAULTS)
-            self.assertTrue(config.DEFAULTS[key])
+        bool_clamped = config.normalize({"margin_top": True, "opacity": False})
+        self.assertEqual(bool_clamped["margin_top"], config.DEFAULTS["margin_top"])
+        self.assertEqual(bool_clamped["opacity"], config.DEFAULTS["opacity"])
 
-        normalized = config._normalize(
+        valid = config.normalize(
             {
-                "status_ring": False,
-                "ambient_tint": False,
-                "activity_queue": False,
-            }
-        )
-        self.assertFalse(normalized["status_ring"])
-        self.assertFalse(normalized["ambient_tint"])
-        self.assertFalse(normalized["activity_queue"])
-
-        invalid = config._normalize(
-            {
-                "status_ring": "false",
-                "ambient_tint": 0,
-                "activity_queue": None,
-            }
-        )
-        self.assertTrue(invalid["status_ring"])
-        self.assertTrue(invalid["ambient_tint"])
-        self.assertTrue(invalid["activity_queue"])
-
-    def test_layer_shell_hint_mentions_supported_package_names(self):
-        msg = layer_shell_hint()
-        self.assertIn("libgtk4-layer-shell0", msg)
-        self.assertIn("gtk4-layer-shell", msg)
-
-    def test_brightness_parser_handles_cli_output(self):
-        self.assertEqual(BrightnessService.parse_percent("29%"), 29)
-        self.assertEqual(
-            BrightnessService.parse_percent(
-                "Device 'intel_backlight' of class 'backlight': 300/1023 (29%)"
-            ),
-            29,
-        )
-        self.assertEqual(BrightnessService.parse_percent("55.0"), 55)
-
-    def test_new_config_fields_and_permissions(self):
-        with tempfile.NamedTemporaryFile("w", delete=False) as f:
-            temp_path = f.name
-        try:
-            old_path = config.CONFIG_PATH
-            config.CONFIG_PATH = temp_path
-            normalized = config._normalize(
-                {
-                    "theme": "liquid-glass",
-                    "island_style": "waterdrop",
-                    "animation_style": "snappy",
-                    "fullscreen_behavior": "compact",
-                    "ai_provider": "gemini",
-                    "ai_system_control": False,
-                    "accent_mode": "auto",
-                    "focus_auto_dnd": True,
-                    "mascot": True,
-                    "pill_faces": ["auto", "mascot", "bogus"],
-                    "feeds": [
-                        {"url": "https://example.com/feed.xml", "name": "Example"},
-                        "bad",
-                    ],
-                    "monitor_layouts": {
-                        "DP-1": {
-                            "margin_top": 999,
-                            "layer": "invalid",
-                            "style": "waterdrop",
-                        }
-                    },
-                }
-            )
-            self.assertEqual(normalized["theme"], "liquid-glass")
-            self.assertEqual(normalized["island_style"], "waterdrop")
-            self.assertEqual(normalized["animation_style"], "snappy")
-            self.assertEqual(normalized["fullscreen_behavior"], "compact")
-            self.assertEqual(normalized["ai_provider"], "gemini")
-            self.assertFalse(normalized["ai_system_control"])
-            self.assertFalse(config.DEFAULTS["ai_system_control"])
-            self.assertEqual(normalized["accent_mode"], "auto")
-            self.assertTrue(normalized["dynamic_artwork_colors"])
-            self.assertEqual(normalized["pill_faces"], ["auto", "mascot"])
-            self.assertEqual(len(normalized["feeds"]), 1)
-            self.assertEqual(normalized["monitor_layouts"]["DP-1"]["margin_top"], 200)
-            self.assertEqual(normalized["monitor_layouts"]["DP-1"]["layer"], "top")
-            self.assertEqual(
-                normalized["monitor_layouts"]["DP-1"]["style"], "waterdrop"
-            )
-
-            legacy_dyn = config._normalize({"dynamic_artwork_colors": True})
-            self.assertEqual(legacy_dyn["accent_mode"], "artwork")
-
-            config.save(normalized)
-            mode = os.stat(temp_path).st_mode & 0o777
-            self.assertEqual(mode, 0o600)
-        finally:
-            config.CONFIG_PATH = old_path
-            os.unlink(temp_path)
-
-    def test_partial_monitor_layouts_inherit_normalized_global_style_and_layer(self):
-        normalized = config._normalize(
-            {
-                "island_style": "dashboard",
+                "margin_top": -10,
                 "layer": "overlay",
-                "monitor_layouts": {
-                    "DP-1": {"margin_top": 24},
-                    "HDMI-1": {"style": "waterdrop", "layer": "top"},
-                },
+                "monitor": " DP-1 ",
+                "opacity": 0.1,
+                "clock_24h": False,
+                "accent": "#ABCDEF",
             }
         )
+        self.assertEqual(valid["margin_top"], 0)
+        self.assertEqual(valid["layer"], "overlay")
+        self.assertEqual(valid["monitor"], "DP-1")
+        self.assertEqual(valid["opacity"], 0.3)
+        self.assertIs(valid["clock_24h"], False)
+        self.assertEqual(valid["accent"], "#abcdef")
 
-        self.assertEqual(
-            normalized["monitor_layouts"]["DP-1"],
-            {
-                "margin_top": 24,
-                "style": "dashboard",
-                "layer": "overlay",
-                "overlap_panel": True,
-            },
+    def test_to_json_normalizes_and_round_trips(self):
+        dumped = config.to_json(
+            {"margin_top": 999, "layer": "overlay", "accent": "#ABCDEF", "opacity": 5}
         )
-        self.assertEqual(
-            normalized["monitor_layouts"]["HDMI-1"]["style"], "waterdrop"
-        )
-        self.assertEqual(normalized["monitor_layouts"]["HDMI-1"]["layer"], "top")
+        self.assertTrue(dumped.endswith("\n"))
+        parsed = json.loads(dumped)
+        self.assertEqual(parsed["margin_top"], 200)
+        self.assertEqual(parsed["layer"], "overlay")
+        self.assertEqual(parsed["accent"], "#abcdef")
+        self.assertEqual(parsed["opacity"], 1.0)
+        self.assertEqual(config.normalize(parsed), parsed)
 
-    def test_invalid_enum_and_nested_fields_fall_back_safely(self):
-        loaded = config._normalize(
-            {
-                "theme": "neon",
-                "island_style": "hexagon",
-                "accent_mode": "rainbow",
-                "animation_style": "warp",
-                "fullscreen_behavior": "explode",
-                "ai_provider": "unknown-llm",
-                "shortcuts": "bad",
-            }
-        )
-        self.assertEqual(loaded["theme"], "obsidian")
-        self.assertEqual(loaded["island_style"], "pill")
-        self.assertEqual(loaded["accent_mode"], "manual")
-        self.assertEqual(loaded["animation_style"], "fluid")
-        self.assertEqual(loaded["fullscreen_behavior"], "ignore")
-        self.assertEqual(loaded["ai_provider"], "ollama")
-        self.assertEqual(loaded["shortcuts"], config.DEFAULTS["shortcuts"])
+    def test_to_json_exported_from_core_package(self):
+        from lostpile.core import to_json
 
-    def test_load_migrates_legacy_cycle_click_to_wake(self):
-        with tempfile.NamedTemporaryFile("w", delete=False) as f:
-            json.dump({"click_action": "cycle", "theme": "obsidian"}, f)
-            temp_path = f.name
-        try:
-            old_path = config.CONFIG_PATH
-            config.CONFIG_PATH = temp_path
-            loaded = config.load()
-            self.assertEqual(loaded["click_action"], "wake")
-            self.assertEqual(loaded["config_version"], 2)
-            with open(temp_path) as f:
-                persisted = json.load(f)
-            self.assertEqual(persisted["click_action"], "wake")
-            self.assertEqual(persisted["config_version"], 2)
-        finally:
-            config.CONFIG_PATH = old_path
-            os.unlink(temp_path)
+        self.assertIs(to_json, config.to_json)
+        self.assertIn('"margin_top": 6', to_json({}))
 
-    def test_cleared_shortcut_stays_empty_across_save_and_load(self):
-        with tempfile.NamedTemporaryFile("w", delete=False) as f:
-            temp_path = f.name
-        try:
-            old_path = config.CONFIG_PATH
-            config.CONFIG_PATH = temp_path
-            cfg = config._normalize({})
-            cfg["shortcuts"]["lock"] = ""
-            config.save(cfg)
-            reloaded = config.load()
-            self.assertEqual(reloaded["shortcuts"]["lock"], "")
-            self.assertEqual(reloaded["shortcuts"]["toggle"], "Super+I")
-        finally:
-            config.CONFIG_PATH = old_path
-            os.unlink(temp_path)
+    def test_save_writes_normalized_atomic_owner_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target_dir = Path(tmp) / "lost-pile-cfg"
+            target_file = target_dir / "config.json"
+
+            written = config.save(
+                {"margin_top": 12, "layer": "overlay", "accent": "#112233"},
+                target_file,
+            )
+            self.assertEqual(written, target_file)
+            self.assertEqual(stat.S_IMODE(os.stat(target_dir).st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(os.stat(target_file).st_mode), 0o600)
+
+            loaded = json.loads(target_file.read_text(encoding="utf-8"))
+            self.assertEqual(loaded["margin_top"], 12)
+            self.assertEqual(loaded["layer"], "overlay")
+            self.assertEqual(loaded["accent"], "#112233")
+            self.assertEqual(config.load(target_file), loaded)
 
 
 if __name__ == "__main__":

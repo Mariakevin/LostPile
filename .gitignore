@@ -1,8 +1,14 @@
-# --- Python ---
 __pycache__/
 *.py[cod]
+*$py.class
 *.egg-info/
+.eggs/
 build/
 dist/
+target/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
 .venv/
 venv/
+.freebuff/

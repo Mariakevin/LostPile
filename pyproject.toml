@@ -1,25 +1,38 @@
 [build-system]
-requires = ["setuptools>=64"]
+requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "ledge-pill"
-version = "1.0.0"
-description = "A Dynamic Island for your Linux desktop — fluid, native, and light on your battery"
+name = "lost-pile"
+version = "0.1.0"
+description = "LostPile — a Linux desktop Dynamic Island built step by step with Python, GTK4, and LayerShell."
 readme = "README.md"
-license = { text = "MIT" }
-authors = [{ name = "Maria Kevin", email = "mariakevin0504@gmail.com" }]
 requires-python = ">=3.11"
-dependencies = ["PyGObject>=3.48"]
-
-[project.urls]
-Homepage = "https://github.com/Mariakevin/LedgePill"
+dependencies = [
+    "PyGObject>=3.46",
+]
 
 [project.scripts]
-ledge-pill = "ledgepill.app:main"
+lost-pile = "lostpile.app:main"
 
 [tool.setuptools.packages.find]
-include = ["ledgepill*"]
+include = ["lostpile*"]
 
-[tool.setuptools.package-data]
-"ledgepill.ui" = ["*.css", "*.svg"]
+[tool.ruff]
+line-length = 100
+src = ["lostpile", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "C4", "P", "UP", "PIE", "PERF", "TRY", "DTZ", "RET"]
+ignore = ["E501", "B008", "RET504"]
+fixable = ["F", "I", "E", "B", "UP", "PIE", "PERF", "TRY", "DTZ"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["lostpile"]
+
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_ignores = true
+disallow_untyped_defs = true
+disallow_any_generics = true
