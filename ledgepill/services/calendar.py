@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import glob
+import http.client
 import os
 import re
 import threading
@@ -20,6 +21,39 @@ _MAX_ICS_BYTES = 1024 * 1024
 _ALERT_WINDOW_MIN = 10
 _POLL_SEC = 60
 
+# hosts that mean "this event has a call you can join", not just a link
+JOIN_HOSTS = (
+    "meet.google.com",
+    "zoom.us",
+    "teams.microsoft.com",
+    "teams.live.com",
+    "webex.com",
+    "meet.jit.si",
+    "whereby.com",
+    "discord.gg",
+    "chime.aws",
+)
+
+_URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+
+
+def find_join_url(*texts) -> str:
+    """Return the first conference link found in the given text fields."""
+    for text in texts:
+        for match in _URL_RE.findall(str(text or "")):
+            url = match.rstrip(").,;")
+            try:
+                host = (
+                    urllib.parse.urlparse(url).hostname or ""
+                ).casefold().rstrip(".")
+            except ValueError:
+                continue
+            if host and any(
+                host == domain or host.endswith("." + domain) for domain in JOIN_HOSTS
+            ):
+                return url[:256]
+    return ""
+
 
 def _unfold_ics(text: str) -> list[str]:
     """Unfold RFC 5545 continuation lines starting with space or horizontal tab."""
@@ -32,15 +66,41 @@ def _unfold_ics(text: str) -> list[str]:
     return out
 
 
+_ICS_ESC_RE = re.compile(r"\\([\\,;nN])")
+
+
 def _unescape_ics(val: str) -> str:
-    return (
-        val.replace("\\n", " ")
-        .replace("\\N", " ")
-        .replace("\\,", ",")
-        .replace("\\;", ";")
-        .replace("\\\\", "\\")
-        .strip()
-    )
+    def _repl(match: re.Match[str]) -> str:
+        ch = match.group(1)
+        return " " if ch in ("n", "N") else ch
+
+    return _ICS_ESC_RE.sub(_repl, val).strip()
+
+
+def _split_ics_line(line: str) -> tuple[str, str] | None:
+    """Split an ICS content line at the first unquoted ``:``."""
+    in_quotes = False
+    for idx, ch in enumerate(line):
+        if ch == '"':
+            in_quotes = not in_quotes
+        elif ch == ":" and not in_quotes:
+            return line[:idx], line[idx + 1 :]
+    return None
+
+
+def _split_ics_params(key_part: str) -> list[str]:
+    """Split property + parameters on unquoted ``;`` characters."""
+    segs: list[str] = []
+    start = 0
+    in_quotes = False
+    for idx, ch in enumerate(key_part):
+        if ch == '"':
+            in_quotes = not in_quotes
+        elif ch == ";" and not in_quotes:
+            segs.append(key_part[start:idx])
+            start = idx + 1
+    segs.append(key_part[start:])
+    return segs
 
 
 def _parse_ics_dt(raw_val: str, params: dict[str, str]) -> tuple[float, bool] | None:
@@ -107,6 +167,14 @@ def parse_ics_events(
                         else start_ts + (86400 if all_day else 3600)
                     )
                     if end_ts >= now - 60 and start_ts <= cutoff:
+                        join_url = find_join_url(
+                            cur.get("CONFERENCE"),
+                            cur.get("X-GOOGLE-CONFERENCE"),
+                            cur.get("X-MICROSOFT-SKYPETEAMSMEETINGURL"),
+                            cur.get("URL"),
+                            cur.get("LOCATION"),
+                            cur.get("DESCRIPTION"),
+                        )
                         events.append(
                             {
                                 "summary": summary[:140],
@@ -115,6 +183,7 @@ def parse_ics_events(
                                 "all_day": bool(all_day),
                                 "location": str(cur.get("LOCATION", ""))[:160],
                                 "url": str(cur.get("URL", ""))[:256],
+                                "join_url": join_url,
                             }
                         )
             cur = None
@@ -127,11 +196,14 @@ def parse_ics_events(
         if upper == "END:VALARM":
             in_valarm = False
             continue
-        if in_valarm or ":" not in line:
+        if in_valarm:
+            continue
+        split = _split_ics_line(line)
+        if split is None:
             continue
 
-        key_part, raw_val = line.split(":", 1)
-        segs = key_part.split(";")
+        key_part, raw_val = split
+        segs = _split_ics_params(key_part)
         prop = segs[0].strip().upper()
         params: dict[str, str] = {}
         for seg in segs[1:]:
@@ -142,8 +214,17 @@ def parse_ics_events(
             cur["_start"] = _parse_ics_dt(raw_val, params)
         elif prop == "DTEND":
             cur["_end"] = _parse_ics_dt(raw_val, params)
-        elif prop in ("SUMMARY", "LOCATION", "URL", "STATUS"):
-            cur[prop] = _unescape_ics(raw_val)
+        elif prop in (
+            "SUMMARY",
+            "LOCATION",
+            "URL",
+            "STATUS",
+            "CONFERENCE",
+            "X-GOOGLE-CONFERENCE",
+            "X-MICROSOFT-SKYPETEAMSMEETINGURL",
+            "DESCRIPTION",
+        ):
+            cur[prop] = _unescape_ics(raw_val)[:2048]
 
     events.sort(key=lambda ev: (ev["all_day"], ev["start_ts"], ev["summary"]))
     return events
@@ -235,7 +316,13 @@ class CalendarService(GObject.Object):
             try:
                 with urllib.request.urlopen(req, timeout=8) as resp:
                     return resp.read(_MAX_ICS_BYTES).decode("utf-8", "replace")
-            except (urllib.error.URLError, OSError, TimeoutError, ValueError):
+            except (
+                http.client.HTTPException,
+                urllib.error.URLError,
+                OSError,
+                TimeoutError,
+                ValueError,
+            ):
                 return ""
         path = os.path.expanduser(s)
         if not os.path.isfile(path):
@@ -247,28 +334,33 @@ class CalendarService(GObject.Object):
             return ""
 
     def _worker(self, configured: list[str], gen: int):
-        srcs = configured or discover_local_ics()
-        now = time.time()
         all_events: list[dict] = []
-        seen: set[tuple[str, int]] = set()
-        for src in srcs[:12]:
-            if self._stopped or gen != self._gen:
-                break
-            raw = self._read_source(src)
-            if not raw:
-                continue
-            for ev in parse_ics_events(raw, now_ts=now):
-                key = (ev["summary"], int(ev["start_ts"]))
-                if key not in seen:
-                    seen.add(key)
-                    all_events.append(ev)
-        all_events.sort(key=lambda ev: (ev["all_day"], ev["start_ts"], ev["summary"]))
-        GLib.idle_add(self._apply, all_events, gen)
+        try:
+            srcs = configured or discover_local_ics()
+            now = time.time()
+            seen: set[tuple[str, int]] = set()
+            for src in srcs[:12]:
+                if self._stopped or gen != self._gen:
+                    break
+                raw = self._read_source(src)
+                if not raw:
+                    continue
+                for ev in parse_ics_events(raw, now_ts=now):
+                    key = (ev["summary"], int(ev["start_ts"]))
+                    if key not in seen:
+                        seen.add(key)
+                        all_events.append(ev)
+            all_events.sort(
+                key=lambda ev: (ev["all_day"], ev["start_ts"], ev["summary"])
+            )
+        finally:
+            GLib.idle_add(self._apply, all_events, gen)
 
     def _apply(self, events: list[dict], gen: int) -> bool:
+        if gen == self._gen:
+            self._busy = False
         if self._stopped or gen != self._gen:
             return False
-        self._busy = False
         changed = events != self.events
         self.events = events
         if changed:

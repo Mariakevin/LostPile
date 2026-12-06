@@ -303,9 +303,9 @@ class WeatherService(GObject.Object):
         temp, desc, icon, forecast, loc = result
 
         def done():
-            self._busy = False
             if self._stopped or gen != self._gen:
                 return False
+            self._busy = False
             self.temp, self.desc, self.icon = temp, desc, icon
             self.forecast = forecast
             self.location = loc or city or "Local"

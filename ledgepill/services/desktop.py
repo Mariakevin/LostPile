@@ -4,7 +4,6 @@ keyboard layout, PackageKit & build monitoring, system tray, and power controls.
 
 from __future__ import annotations
 
-import ctypes
 import json
 import logging
 import os
@@ -25,6 +24,7 @@ try:
 except (ValueError, ImportError):
     GioUnix = None
 
+from ledgepill.services.cursor import CursorWatcher
 from ledgepill.services.desktop_backends import (
     _AGENT_PROCS,
     _BUILD_PROCS,
@@ -50,7 +50,10 @@ from ledgepill.services.desktop_backends import (
     _sway_walk,
     _tray_pid_from_service,
     _wmctrl_windows,
+    detect_wm_backend,
 )
+
+__all__ = ["CursorWatcher", "DesktopService"]
 
 try:
     _PAGE_SIZE = os.sysconf("SC_PAGE_SIZE")
@@ -83,6 +86,7 @@ class DesktopService(GObject.Object):
         self.agent_activity = ""
         self._pending_agent_labels: set[str] = set()
         self._desktop_map: dict[str, str] | None = None
+        self._map_lock = threading.Lock()
         self._kwin_windows: list[dict] = []
         self._kde_layouts: list[tuple[str, str, str]] = []
         self._kwin_bridge: _KdeScriptBridge | None = None
@@ -92,24 +96,9 @@ class DesktopService(GObject.Object):
         self._busy = False
         self._stopped = False
         self._poll_gen = 0
-        self._backend = self._detect_wm_backend()
+        self._backend = detect_wm_backend()
         self._keyboard_backend = self._detect_keyboard_backend()
         self._init_dbus()
-
-    @staticmethod
-    def _detect_wm_backend() -> str:
-        if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and shutil.which("hyprctl"):
-            return "hyprland"
-        if os.environ.get("SWAYSOCK") and shutil.which("swaymsg"):
-            return "sway"
-        if (
-            os.environ.get("KDE_FULL_SESSION")
-            or "kde" in os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
-        ):
-            return "kde"
-        if os.environ.get("DISPLAY") and shutil.which("wmctrl"):
-            return "x11"
-        return "none"
 
     @staticmethod
     def _detect_keyboard_backend() -> str:
@@ -168,147 +157,6 @@ class DesktopService(GObject.Object):
             return active, [layout.strip() for layout in layouts if layout.strip()]
         except (OSError, subprocess.SubprocessError):
             return "", []
-
-    @property
-    def keyboard_switch_available(self) -> bool:
-        if self._keyboard_backend == "x11":
-            return shutil.which("xkb-switch") is not None
-        return self._keyboard_backend in {"kde", "gnome", "sway", "hyprland"}
-
-    @property
-    def keyboard_settings_available(self) -> bool:
-        candidates = {
-            "kde": [["systemsettings", "kcm_keyboard"]],
-            "gnome": [["gnome-control-center", "keyboard"]],
-            "x11": [
-                ["xfce4-keyboard-settings"],
-                ["mate-keyboard-properties"],
-                ["gnome-control-center", "keyboard"],
-                ["systemsettings", "kcm_keyboard"],
-            ],
-            "sway": [
-                ["gnome-control-center", "keyboard"],
-                ["systemsettings", "kcm_keyboard"],
-                ["xfce4-keyboard-settings"],
-            ],
-            "hyprland": [
-                ["gnome-control-center", "keyboard"],
-                ["systemsettings", "kcm_keyboard"],
-                ["xfce4-keyboard-settings"],
-            ],
-        }.get(self._keyboard_backend, [])
-        return any(shutil.which(cmd[0]) for cmd in candidates)
-
-    def set_keyboard_layout(self, index: int) -> bool:
-        """Switch to a configured keyboard layout when the desktop supports it."""
-        try:
-            index = int(index)
-        except (TypeError, ValueError):
-            return False
-        if index < 0 or index >= len(self.keyboard_layout_options):
-            return False
-
-        if self._keyboard_backend == "kde" and self._bus is not None:
-            self._bus.call(
-                "org.kde.keyboard",
-                "/Layouts",
-                "org.kde.KeyboardLayouts",
-                "setLayout",
-                GLib.Variant("(u)", (index,)),
-                None,
-                Gio.DBusCallFlags.NONE,
-                1000,
-                None,
-                lambda bus, res: self._on_kde_layout_set(bus, res),
-            )
-            return True
-        if self._keyboard_backend == "gnome":
-            try:
-                settings = Gio.Settings.new("org.gnome.desktop.input-sources")
-                raw_sources = settings.get_value("sources").unpack()
-                source_indices = [
-                    i
-                    for i, item in enumerate(raw_sources)
-                    if isinstance(item, (tuple, list))
-                    and len(item) >= 2
-                    and str(item[0]) == "xkb"
-                ]
-                return bool(
-                    index < len(source_indices)
-                    and settings.set_uint("current", source_indices[index])
-                )
-            except (GLib.Error, TypeError, ValueError):
-                return False
-        if self._keyboard_backend == "sway":
-            return _spawn(
-                ["swaymsg", "input", "type:keyboard", "xkb_switch_layout", str(index)]
-            )
-        if self._keyboard_backend == "hyprland":
-            return _spawn(["hyprctl", "switchxkblayout", "all", str(index)])
-        if self._keyboard_backend == "x11":
-            return _spawn(["xkb-switch", "-s", self.keyboard_layout_options[index]])
-        return False
-
-    def cycle_keyboard_layout(self, step: int = 1) -> bool:
-        """Cycle the active layout, wrapping around the configured layout list."""
-        if len(self.keyboard_layout_options) > 1 and self.keyboard_layout_index >= 0:
-            nxt = (self.keyboard_layout_index + (1 if step >= 0 else -1)) % len(
-                self.keyboard_layout_options
-            )
-            return self.set_keyboard_layout(nxt)
-        if self._keyboard_backend == "kde" and self._bus is not None:
-            count = len(self.keyboard_layout_options)
-            if count > 1:
-                if self.keyboard_layout_index < 0:
-                    current = count - 1 if step >= 0 else 0
-                else:
-                    current = self.keyboard_layout_index
-                return self.set_keyboard_layout(
-                    (current + (1 if step >= 0 else -1)) % count
-                )
-        if self._keyboard_backend == "sway":
-            direction = "next" if step >= 0 else "prev"
-            return _spawn(
-                ["swaymsg", "input", "type:keyboard", "xkb_switch_layout", direction]
-            )
-        if self._keyboard_backend == "hyprland":
-            direction = "next" if step >= 0 else "prev"
-            return _spawn(["hyprctl", "switchxkblayout", "all", direction])
-        if self._keyboard_backend == "x11":
-            return _spawn(["xkb-switch", "-n"])
-        return False
-
-    def open_keyboard_settings(self) -> bool:
-        candidates = {
-            "kde": [["systemsettings", "kcm_keyboard"]],
-            "gnome": [["gnome-control-center", "keyboard"]],
-            "x11": [
-                ["xfce4-keyboard-settings"],
-                ["mate-keyboard-properties"],
-                ["gnome-control-center", "keyboard"],
-                ["systemsettings", "kcm_keyboard"],
-            ],
-            "sway": [
-                ["gnome-control-center", "keyboard"],
-                ["systemsettings", "kcm_keyboard"],
-                ["xfce4-keyboard-settings"],
-            ],
-            "hyprland": [
-                ["gnome-control-center", "keyboard"],
-                ["systemsettings", "kcm_keyboard"],
-                ["xfce4-keyboard-settings"],
-            ],
-        }.get(self._keyboard_backend, [])
-        for cmd in candidates:
-            if shutil.which(cmd[0]) and _spawn(cmd):
-                return True
-        return False
-
-    def _on_kde_layout_set(self, bus, res):
-        try:
-            bus.call_finish(res)
-        except GLib.Error:
-            logging.getLogger(__name__).debug("KDE layout switch failed", exc_info=True)
 
     def _init_dbus(self):
         try:
@@ -521,6 +369,8 @@ class DesktopService(GObject.Object):
             self.refresh_now()
 
     def _tick(self) -> bool:
+        if self._stopped:
+            return False
         self.refresh_now()
         return True
 
@@ -529,11 +379,18 @@ class DesktopService(GObject.Object):
             return
         self._busy = True
         gen = self._poll_gen
+        tray_snap = (
+            list(self.tray_items),
+            {k: dict(v) for k, v in list(self.tray_meta.items())},
+        )
+        kwin_snap = list(self._kwin_windows)
         self._fetch_tray()
-        threading.Thread(target=self._poll_worker, args=(gen,), daemon=True).start()
+        threading.Thread(
+            target=self._poll_worker, args=(gen, tray_snap, kwin_snap), daemon=True
+        ).start()
 
     def _fetch_tray(self):
-        if self._bus is None:
+        if self._stopped or self._bus is None:
             return
         self._bus.call(
             "org.kde.StatusNotifierWatcher",
@@ -655,12 +512,14 @@ class DesktopService(GObject.Object):
             self.refresh_now()
 
     def activate_tray_item(self, item: str):
-        if self._bus is None or "/" not in item:
+        if self._bus is None or not item:
             return
-        service, path = item.split("/", 1)
+        service, path = (
+            item.split("/", 1) if "/" in item else (item, "StatusNotifierItem")
+        )
         self._bus.call(
             service,
-            "/" + path,
+            "/" + path.lstrip("/"),
             "org.kde.StatusNotifierItem",
             "Activate",
             GLib.Variant("(ii)", (0, 0)),
@@ -671,7 +530,86 @@ class DesktopService(GObject.Object):
             None,
         )
 
-    def _poll_worker(self, gen: int | None = None):
+    def _poll_hyprland(
+        self, layout: str
+    ) -> tuple[list[dict], list[dict], bool, str]:
+        workspaces: list[dict] = []
+        windows: list[dict] = []
+        cli_raw = _run_json(["hyprctl", "clients", "-j"])
+        aw_raw = _run_json(["hyprctl", "activewindow", "-j"])
+        active_ws = _run_json(["hyprctl", "activeworkspace", "-j"])
+        active_ws_id = str(
+            active_ws.get("id", "") if isinstance(active_ws, dict) else ""
+        )
+        aw_addr = aw_raw.get("address") if isinstance(aw_raw, dict) else ""
+        fullscreen = bool(isinstance(aw_raw, dict) and aw_raw.get("fullscreen", 0))
+        if isinstance(cli_raw, list):
+            for c in cli_raw[:25]:
+                if isinstance(c, dict) and c.get("mapped", True):
+                    windows.append(
+                        {
+                            "id": str(c.get("address", "")),
+                            "title": str(c.get("title", "")),
+                            "app": str(c.get("class", "")),
+                            "active": c.get("address") == aw_addr,
+                        }
+                    )
+        ws_raw = _run_json(["hyprctl", "workspaces", "-j"])
+        if isinstance(ws_raw, list):
+            workspaces = [
+                {
+                    "id": str(ws.get("id", "")),
+                    "name": str(ws.get("name") or ws.get("id", "")),
+                    "active": str(ws.get("id", "")) == active_ws_id,
+                }
+                for ws in ws_raw
+                if isinstance(ws, dict) and not ws.get("is_special")
+            ]
+            workspaces.sort(
+                key=lambda ws: (
+                    not ws["id"].lstrip("-").isdigit(),
+                    int(ws["id"]) if ws["id"].lstrip("-").isdigit() else 0,
+                    ws["name"].casefold(),
+                )
+            )
+        dev_raw = _run_json(["hyprctl", "devices", "-j"])
+        if isinstance(dev_raw, dict):
+            for kb in dev_raw.get("keyboards", []):
+                if isinstance(kb, dict) and kb.get("main"):
+                    layout = str(kb.get("active_keymap", layout))[:24]
+                    break
+        return workspaces, windows, fullscreen, layout
+
+    def _poll_sway(
+        self, layout: str
+    ) -> tuple[list[dict], list[dict], bool, str, list[str] | None]:
+        workspaces: list[dict] = []
+        windows: list[dict] = []
+        fullscreen = False
+        keyboard_options: list[str] | None = None
+        tree = _run_json(["swaymsg", "-t", "get_tree"])
+        if isinstance(tree, dict):
+            fullscreen = _sway_walk(tree, windows)
+            workspaces = self._sway_workspaces(tree)
+        inp = _run_json(["swaymsg", "-t", "get_inputs"])
+        if isinstance(inp, list):
+            for item in inp:
+                if isinstance(item, dict) and item.get("type") == "keyboard":
+                    layout = str(item.get("xkb_active_layout_name", layout))[:24]
+                    raw_options = item.get("xkb_layout_names")
+                    if isinstance(raw_options, list):
+                        keyboard_options = [
+                            str(name) for name in raw_options if str(name)
+                        ]
+                    break
+        return workspaces, windows, fullscreen, layout, keyboard_options
+
+    def _poll_worker(
+        self,
+        gen: int | None = None,
+        tray_snapshot: tuple[list[str], dict[str, dict]] | None = None,
+        kwin_windows: list[dict] | None = None,
+    ):
         workspaces: list[dict] = []
         windows: list[dict] = []
         fullscreen = False
@@ -684,71 +622,15 @@ class DesktopService(GObject.Object):
             elif self._keyboard_backend == "x11":
                 layout, keyboard_options = self._x11_keyboard_state()
             if self._backend == "hyprland":
-                cli_raw = _run_json(["hyprctl", "clients", "-j"])
-                aw_raw = _run_json(["hyprctl", "activewindow", "-j"])
-                active_ws = _run_json(["hyprctl", "activeworkspace", "-j"])
-                active_ws_id = str(
-                    active_ws.get("id", "") if isinstance(active_ws, dict) else ""
-                )
-                aw_addr = aw_raw.get("address") if isinstance(aw_raw, dict) else ""
-                fullscreen = bool(
-                    isinstance(aw_raw, dict) and aw_raw.get("fullscreen", 0)
-                )
-                if isinstance(cli_raw, list):
-                    for c in cli_raw[:25]:
-                        if isinstance(c, dict) and c.get("mapped", True):
-                            windows.append(
-                                {
-                                    "id": str(c.get("address", "")),
-                                    "title": str(c.get("title", "")),
-                                    "app": str(c.get("class", "")),
-                                    "active": c.get("address") == aw_addr,
-                                }
-                            )
-                ws_raw = _run_json(["hyprctl", "workspaces", "-j"])
-                if isinstance(ws_raw, list):
-                    workspaces = [
-                        {
-                            "id": str(ws.get("id", "")),
-                            "name": str(ws.get("name") or ws.get("id", "")),
-                            "active": str(ws.get("id", "")) == active_ws_id,
-                        }
-                        for ws in ws_raw
-                        if isinstance(ws, dict) and not ws.get("is_special")
-                    ]
-                    workspaces.sort(
-                        key=lambda ws: (
-                            not ws["id"].lstrip("-").isdigit(),
-                            int(ws["id"]) if ws["id"].lstrip("-").isdigit() else 0,
-                            ws["name"].casefold(),
-                        )
-                    )
-                dev_raw = _run_json(["hyprctl", "devices", "-j"])
-                if isinstance(dev_raw, dict):
-                    for kb in dev_raw.get("keyboards", []):
-                        if isinstance(kb, dict) and kb.get("main"):
-                            layout = str(kb.get("active_keymap", layout))[:24]
-                            break
+                workspaces, windows, fullscreen, layout = self._poll_hyprland(layout)
             elif self._backend == "sway":
-                tree = _run_json(["swaymsg", "-t", "get_tree"])
-                if isinstance(tree, dict):
-                    fullscreen = _sway_walk(tree, windows)
-                    workspaces = self._sway_workspaces(tree)
-                inp = _run_json(["swaymsg", "-t", "get_inputs"])
-                if isinstance(inp, list):
-                    for item in inp:
-                        if isinstance(item, dict) and item.get("type") == "keyboard":
-                            layout = str(item.get("xkb_active_layout_name", layout))[
-                                :24
-                            ]
-                            raw_options = item.get("xkb_layout_names")
-                            if isinstance(raw_options, list):
-                                keyboard_options = [
-                                    str(name) for name in raw_options if str(name)
-                                ]
-                            break
+                workspaces, windows, fullscreen, layout, keyboard_options = (
+                    self._poll_sway(layout)
+                )
             elif self._backend == "kde":
-                windows = list(self._kwin_windows)
+                windows = list(
+                    kwin_windows if kwin_windows is not None else self._kwin_windows
+                )
                 if os.environ.get("DISPLAY") and shutil.which("wmctrl"):
                     seen_ids = {w.get("id") for w in windows if w.get("id")}
                     for xw in _wmctrl_windows():
@@ -765,13 +647,13 @@ class DesktopService(GObject.Object):
         build_act = ""
         agent_act = ""
         running_apps: list[dict] | None = None
+        local_agents: set[str] = set()
         try:
-            self._pending_agent_labels.clear()
-            pkg_act, build_act, running_apps = self._scan_proc_and_activity(windows)
+            pkg_act, build_act, running_apps = self._scan_proc_and_activity(
+                windows, tray_snapshot=tray_snapshot, agent_labels=local_agents
+            )
             agent_act = " + ".join(
-                label
-                for label in _AGENT_PROCS.values()
-                if label in self._pending_agent_labels
+                label for label in _AGENT_PROCS.values() if label in local_agents
             )
         except (OSError, ValueError, TypeError, GLib.Error):
             logging.getLogger(__name__).debug("desktop poll failed", exc_info=True)
@@ -791,39 +673,42 @@ class DesktopService(GObject.Object):
             )
 
     def _get_desktop_map(self) -> dict[str, str]:
-        if self._desktop_map is not None:
-            return self._desktop_map
-        mapping: dict[str, str] = {}
-        cls = GioUnix.DesktopAppInfo if GioUnix is not None else Gio.DesktopAppInfo
-        for info in cls.get_all():
-            try:
-                if info.get_nodisplay() or info.get_is_hidden():
-                    continue
-                if hasattr(info, "should_show") and not info.should_show():
-                    continue
-                name = info.get_display_name() or info.get_name() or ""
-                if not name:
-                    continue
-                exe = info.get_executable() or ""
-                exe_base = os.path.basename(exe).lower() if exe else ""
-                if exe_base and exe_base not in _WRAPPER_PROCS:
-                    mapping[exe_base] = name
-                app_id = (info.get_id() or "").removesuffix(".desktop").lower()
-                if app_id:
-                    mapping.setdefault(app_id, name)
-                    for alias in _app_id_aliases(app_id):
-                        mapping.setdefault(alias, name)
-                if hasattr(info, "get_startup_wm_class"):
-                    wm = (info.get_startup_wm_class() or "").strip().lower()
-                    if wm and wm not in _WRAPPER_PROCS:
-                        mapping.setdefault(wm, name)
-                        for alias in _app_id_aliases(wm):
+        with self._map_lock:
+            if self._desktop_map is not None:
+                return self._desktop_map
+            mapping: dict[str, str] = {}
+            cls = GioUnix.DesktopAppInfo if GioUnix is not None else Gio.DesktopAppInfo
+            for info in cls.get_all():
+                try:
+                    if info.get_nodisplay() or info.get_is_hidden():
+                        continue
+                    if hasattr(info, "should_show") and not info.should_show():
+                        continue
+                    name = info.get_display_name() or info.get_name() or ""
+                    if not name:
+                        continue
+                    exe = info.get_executable() or ""
+                    exe_base = os.path.basename(exe).lower() if exe else ""
+                    if exe_base and exe_base not in _WRAPPER_PROCS:
+                        mapping[exe_base] = name
+                    app_id = (info.get_id() or "").removesuffix(".desktop").lower()
+                    if app_id:
+                        mapping.setdefault(app_id, name)
+                        for alias in _app_id_aliases(app_id):
                             mapping.setdefault(alias, name)
-            except (GLib.Error, TypeError, AttributeError) as exc:
-                logging.getLogger(__name__).debug("Skipping desktop map entry: %s", exc)
-                continue
-        self._desktop_map = mapping
-        return mapping
+                    if hasattr(info, "get_startup_wm_class"):
+                        wm = (info.get_startup_wm_class() or "").strip().lower()
+                        if wm and wm not in _WRAPPER_PROCS:
+                            mapping.setdefault(wm, name)
+                            for alias in _app_id_aliases(wm):
+                                mapping.setdefault(alias, name)
+                except (GLib.Error, TypeError, AttributeError) as exc:
+                    logging.getLogger(__name__).debug(
+                        "Skipping desktop map entry: %s", exc
+                    )
+                    continue
+            self._desktop_map = mapping
+            return mapping
 
     def _resolve_proc_name(
         self, pid: str, comm: str, dmap: dict[str, str]
@@ -864,15 +749,25 @@ class DesktopService(GObject.Object):
         return comm, False
 
     def _scan_proc_and_activity(
-        self, windows: list[dict] | None = None
+        self,
+        windows: list[dict] | None = None,
+        tray_snapshot: tuple[list[str], dict[str, dict]] | None = None,
+        agent_labels: set[str] | None = None,
     ) -> tuple[str, str, list[dict]]:
         uid = os.getuid()
         self_pid = os.getpid()
         dmap = self._get_desktop_map()
-        win_list = windows if windows is not None else self.windows
-        tray_meta = {k: dict(v) for k, v in self.tray_meta.items()}
+        win_list = list(windows if windows is not None else self.windows)
+        if tray_snapshot is not None:
+            tray_items_list, tray_meta = tray_snapshot
+        else:
+            tray_items_list = list(self.tray_items)
+            tray_meta = {k: dict(v) for k, v in list(self.tray_meta.items())}
+        target_agents = (
+            agent_labels if agent_labels is not None else self._pending_agent_labels
+        )
         eligible_trays = [
-            t for t in self.tray_items if _is_user_tray_item(t, tray_meta.get(t, {}))
+            t for t in tray_items_list if _is_user_tray_item(t, tray_meta.get(t, {}))
         ]
         groups: dict[str, dict] = {}
         foreground_keys: set[str] = set()
@@ -918,7 +813,7 @@ class DesktopService(GObject.Object):
 
                 agent = _coding_agent_for_process(pid, low)
                 if agent:
-                    self._pending_agent_labels.add(agent)
+                    target_agents.add(agent)
 
                 pid_i = int(pid)
                 ppid = _read_ppid(pid)
@@ -1129,23 +1024,15 @@ class DesktopService(GObject.Object):
         if self._backend == "hyprland":
             _spawn(["hyprctl", "dispatch", "focuswindow", f"address:{win_id}"])
         elif self._backend == "sway":
-            _spawn(["swaymsg", f'[con_id="{win_id}"]', "focus"])
+            clean_id = str(win_id or "").replace('"', "")
+            if clean_id:
+                _spawn(["swaymsg", f'[con_id="{clean_id}"]', "focus"])
         elif self._backend == "x11" or (
             self._backend == "kde"
             and os.environ.get("DISPLAY")
             and shutil.which("wmctrl")
         ):
             _spawn(["wmctrl", "-i", "-a", win_id])
-
-    def switch_workspace(self, workspace_id: str) -> bool:
-        workspace = str(workspace_id or "").strip()
-        if not workspace:
-            return False
-        if self._backend == "hyprland":
-            return _spawn(["hyprctl", "dispatch", "workspace", workspace])
-        if self._backend == "sway":
-            return _spawn(["swaymsg", "workspace", workspace])
-        return False
 
     @staticmethod
     def list_apps(query: str = "", limit: int = 30) -> list[dict]:
@@ -1254,368 +1141,3 @@ class DesktopService(GObject.Object):
             bus.call_finish(res)
         except GLib.Error:
             _spawn(fallback)
-
-
-_CURSOR_IFACE_XML = """
-<node>
-  <interface name="it.zorn.LedgePill.Cursor">
-    <method name="Move">
-      <arg type="s" name="pos" direction="in"/>
-    </method>
-  </interface>
-</node>
-"""
-_CURSOR_DBUS_PATH = "/it/zorn/LedgePill/Cursor"
-_CURSOR_DBUS_IFACE = "it.zorn.LedgePill.Cursor"
-_KWIN_CURSOR_SCRIPT = "ledgepill-cursor"
-
-
-class CursorWatcher(GObject.Object):
-    """Global cursor coordinate tracker for expressive MascotEyes outside the pill."""
-
-    __gsignals__: ClassVar[dict] = {
-        "moved": (GObject.SignalFlags.RUN_FIRST, None, (float, float)),
-        "active-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,)),
-    }
-
-    def __init__(self, backend: str | None = None):
-        super().__init__()
-        self._backend = backend or self.detect_backend()
-        self._active = False
-        self.global_active = False
-        self._gen = 0
-        self._last_pos: tuple[float, float] | None = None
-        self._timer = 0
-        self._poll_busy = False
-        self._bus: Gio.DBusConnection | None = None
-        self._kde_bridge: _KdeScriptBridge | None = None
-        self._x11 = None
-        self._x11_dpy = None
-        self._x11_root = 0
-        self._xdotool = shutil.which("xdotool") or ""
-
-    @staticmethod
-    def detect_backend() -> str:
-        wm = DesktopService._detect_wm_backend()
-        if wm != "none":
-            return wm
-        if os.environ.get("DISPLAY"):
-            return "x11"
-        return "none"
-
-    @staticmethod
-    def parse_pair(raw: str) -> tuple[float, float] | None:
-        parts = [p.strip() for p in (raw or "").split(",")]
-        if len(parts) != 2:
-            return None
-        try:
-            return float(parts[0]), float(parts[1])
-        except ValueError:
-            return None
-
-    @staticmethod
-    def parse_hypr_cursor(raw: str) -> tuple[float, float] | None:
-        text = (raw or "").strip()
-        if not text:
-            return None
-        if text.startswith("{"):
-            try:
-                data = json.loads(text)
-                if isinstance(data, dict) and "x" in data and "y" in data:
-                    return float(data["x"]), float(data["y"])
-            except (ValueError, TypeError):
-                return None
-        return CursorWatcher.parse_pair(text)
-
-    @staticmethod
-    def parse_sway_cursor(raw: object) -> tuple[float, float] | None:
-        data = raw
-        if isinstance(raw, str):
-            try:
-                data = json.loads(raw)
-            except ValueError:
-                return None
-        if not isinstance(data, list):
-            return None
-        for seat in data:
-            if not isinstance(seat, dict):
-                continue
-            cur = seat.get("cursor")
-            if isinstance(cur, dict) and "x" in cur and "y" in cur:
-                try:
-                    return float(cur["x"]), float(cur["y"])
-                except (ValueError, TypeError):
-                    continue
-        return None
-
-    @staticmethod
-    def parse_xdotool_shell(raw: str) -> tuple[float, float] | None:
-        vals: dict[str, float] = {}
-        for line in (raw or "").splitlines():
-            if "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            k = k.strip().upper()
-            if k in ("X", "Y"):
-                try:
-                    vals[k] = float(v.strip())
-                except ValueError:
-                    return None
-        if "X" in vals and "Y" in vals:
-            return vals["X"], vals["Y"]
-        return None
-
-    @staticmethod
-    def normalize_cursor(
-        gx: float,
-        gy: float,
-        mon_x: float,
-        mon_y: float,
-        mon_w: float,
-        mon_h: float,
-        margin_top: int = 0,
-    ) -> tuple[float, float]:
-        cx = float(mon_x) + float(mon_w) / 2.0
-        cy = float(mon_y) + float(margin_top) + 18.0
-        dx = max(240.0, float(mon_w) * 0.42)
-        nx = max(-1.0, min(1.0, (float(gx) - cx) / dx))
-        if gy < cy:
-            dy_up = max(18.0, float(margin_top) + 24.0)
-            ny = max(-1.0, (float(gy) - cy) / dy_up)
-        else:
-            dy_down = max(240.0, (float(mon_h) - float(margin_top)) * 0.65)
-            ny = min(1.0, (float(gy) - cy) / dy_down)
-        return nx, ny
-
-    def start(self):
-        if self._active or self._backend == "none":
-            return
-        self._active = True
-        self._gen += 1
-        gen = self._gen
-        self._last_pos = None
-        if self._backend == "kde":
-            self._start_kde(gen)
-        elif self._backend in ("hyprland", "sway"):
-            self._set_global_active(True)
-            self._timer = GLib.timeout_add(45, self._poll_tick)
-        elif self._backend == "x11":
-            if self._init_x11():
-                self._set_global_active(True)
-                self._timer = GLib.timeout_add(45, self._x11_tick)
-            elif self._xdotool:
-                self._set_global_active(True)
-                self._timer = GLib.timeout_add(65, self._poll_tick)
-            else:
-                self._active = False
-
-    def stop(self):
-        self._active = False
-        self._gen += 1
-        self._poll_busy = False
-        if self._timer:
-            GLib.source_remove(self._timer)
-            self._timer = 0
-        self._cleanup_kde()
-        self._cleanup_x11()
-        self._set_global_active(False)
-
-    def _set_global_active(self, active: bool):
-        if active != self.global_active:
-            self.global_active = active
-            self.emit("active-changed", active)
-
-    def _emit_if_changed(self, x: float, y: float):
-        if not self._active:
-            return
-        if (
-            self._last_pos is not None
-            and abs(x - self._last_pos[0]) < 1.5
-            and abs(y - self._last_pos[1]) < 1.5
-        ):
-            return
-        self._last_pos = (x, y)
-        self.emit("moved", x, y)
-
-    # -- KDE Plasma KWin scripting D-Bus cursor push ------------------------
-
-    @staticmethod
-    def _build_cursor_js(unique: str) -> str:
-        return (
-            "(function () {\n"
-            f"    var SVC = {json.dumps(unique)};\n"
-            f"    var PATH = {json.dumps(_CURSOR_DBUS_PATH)};\n"
-            f"    var IFACE = {json.dumps(_CURSOR_DBUS_IFACE)};\n"
-            "    var lastTs = 0;\n"
-            "    var lastX = -999999;\n"
-            "    var lastY = -999999;\n"
-            "    function sendPos() {\n"
-            '        if (typeof workspace === "undefined") { return; }\n'
-            "        var p = workspace.cursorPos;\n"
-            "        if (!p) { return; }\n"
-            "        var x = Math.round(p.x);\n"
-            "        var y = Math.round(p.y);\n"
-            "        var now = Date.now();\n"
-            "        if (now - lastTs < 25) { return; }\n"
-            "        if (Math.abs(x - lastX) < 3 && Math.abs(y - lastY) < 3) { return; }\n"
-            "        lastTs = now;\n"
-            "        lastX = x;\n"
-            "        lastY = y;\n"
-            '        callDBus(SVC, PATH, IFACE, "Move", String(x) + "," + String(y));\n'
-            "    }\n"
-            "    if (\n"
-            '        typeof workspace !== "undefined" &&\n'
-            "        workspace.cursorPosChanged &&\n"
-            '        typeof workspace.cursorPosChanged.connect === "function"\n'
-            "    ) {\n"
-            "        workspace.cursorPosChanged.connect(sendPos);\n"
-            "    }\n"
-            "    sendPos();\n"
-            "})();\n"
-        )
-
-    def _start_kde(self, gen: int):
-        try:
-            self._bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-        except GLib.Error:
-            self._bus = None
-            return
-        self._kde_bridge = _KdeScriptBridge(
-            dbus_path=_CURSOR_DBUS_PATH,
-            iface_xml=_CURSOR_IFACE_XML,
-            method_name="Move",
-            script_name=_KWIN_CURSOR_SCRIPT,
-            js_builder=self._build_cursor_js,
-            on_call=lambda raw: (
-                (parsed := self.parse_pair(str(raw or "")))
-                and self._emit_if_changed(*parsed)
-            ),
-            on_ready=lambda: (
-                self._active and gen == self._gen and self._set_global_active(True)
-            ),
-        )
-        if not self._kde_bridge.start(self._bus):
-            self._kde_bridge = None
-
-    def _cleanup_kde(self):
-        if self._kde_bridge is not None:
-            self._kde_bridge.stop()
-            self._kde_bridge = None
-
-    # -- Hyprland / Sway / xdotool poll worker ------------------------------
-
-    def _poll_tick(self) -> bool:
-        if not self._active:
-            return False
-        if not self._poll_busy:
-            self._poll_busy = True
-            threading.Thread(
-                target=self._poll_cursor_worker, args=(self._gen,), daemon=True
-            ).start()
-        return True
-
-    def _poll_cursor_worker(self, gen: int):
-        pos: tuple[float, float] | None = None
-        try:
-            if self._backend == "hyprland":
-                out = subprocess.run(
-                    ["hyprctl", "cursorpos", "-j"],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=0.5,
-                )
-                if out.returncode == 0:
-                    pos = self.parse_hypr_cursor(out.stdout)
-            elif self._backend == "sway":
-                data = _run_json(["swaymsg", "-t", "get_seats"])
-                pos = self.parse_sway_cursor(data)
-            elif self._backend == "x11" and self._xdotool:
-                out = subprocess.run(
-                    [self._xdotool, "getmouselocation", "--shell"],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=0.5,
-                )
-                if out.returncode == 0:
-                    pos = self.parse_xdotool_shell(out.stdout)
-        except (OSError, subprocess.SubprocessError, ValueError):
-            pos = None
-        finally:
-            GLib.idle_add(self._apply_poll_pos, pos, gen)
-
-    def _apply_poll_pos(self, pos: tuple[float, float] | None, gen: int) -> bool:
-        self._poll_busy = False
-        if self._active and gen == self._gen and pos is not None:
-            self._emit_if_changed(*pos)
-        return False
-
-    # -- X11 libX11 fast query ---------------------------------------------
-
-    def _init_x11(self) -> bool:
-        try:
-            x11 = ctypes.CDLL("libX11.so.6")
-            x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
-            x11.XOpenDisplay.restype = ctypes.c_void_p
-            x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
-            x11.XDefaultRootWindow.restype = ctypes.c_ulong
-            x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
-            x11.XCloseDisplay.restype = ctypes.c_int
-            x11.XQueryPointer.argtypes = [
-                ctypes.c_void_p,
-                ctypes.c_ulong,
-                ctypes.POINTER(ctypes.c_ulong),
-                ctypes.POINTER(ctypes.c_ulong),
-                ctypes.POINTER(ctypes.c_int),
-                ctypes.POINTER(ctypes.c_int),
-                ctypes.POINTER(ctypes.c_int),
-                ctypes.POINTER(ctypes.c_int),
-                ctypes.POINTER(ctypes.c_uint),
-            ]
-            x11.XQueryPointer.restype = ctypes.c_int
-            dpy = x11.XOpenDisplay(None)
-            if not dpy:
-                return False
-            self._x11 = x11
-            self._x11_dpy = dpy
-            self._x11_root = x11.XDefaultRootWindow(dpy)
-            return True
-        except OSError:
-            self._x11 = None
-            self._x11_dpy = None
-            return False
-
-    def _x11_tick(self) -> bool:
-        if not self._active or self._x11 is None or not self._x11_dpy:
-            return False
-        root_r = ctypes.c_ulong()
-        child_r = ctypes.c_ulong()
-        rx = ctypes.c_int()
-        ry = ctypes.c_int()
-        wx = ctypes.c_int()
-        wy = ctypes.c_int()
-        mask = ctypes.c_uint()
-        ok = self._x11.XQueryPointer(
-            self._x11_dpy,
-            self._x11_root,
-            ctypes.byref(root_r),
-            ctypes.byref(child_r),
-            ctypes.byref(rx),
-            ctypes.byref(ry),
-            ctypes.byref(wx),
-            ctypes.byref(wy),
-            ctypes.byref(mask),
-        )
-        if ok:
-            self._emit_if_changed(float(rx.value), float(ry.value))
-        return True
-
-    def _cleanup_x11(self):
-        if self._x11 is not None and self._x11_dpy:
-            try:
-                self._x11.XCloseDisplay(self._x11_dpy)
-            except (OSError, ctypes.ArgumentError):
-                pass
-        self._x11_dpy = None
-        self._x11 = None

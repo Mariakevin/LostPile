@@ -41,18 +41,14 @@ MODULES = [
     (
         "desktop",
         "Desktop controls",
-        "Background apps, keyboard layout, power menu",
+        "Background apps, fullscreen detection, developer activity, power menu",
     ),
     ("kdeconnect", "KDE Connect", "Phone battery and device actions via KDE Connect"),
-    (
-        "launcher",
-        "Background apps",
-        "Monitor and manage apps running in the background",
-    ),
     ("ollama", "Ollama", "Local Ollama AI model monitor"),
     ("assistant", "AI assistant", "AI chat and local LLM build telemetry"),
     ("todos", "Focus tasks", "Lightweight Focus checklist inside the timer tile"),
     ("calendar", "Calendar agenda", "Upcoming events from local .ics or iCal feeds"),
+    ("coding_agents", "Coding agents", "Live agent sessions and tool approvals"),
     ("camera_mirror", "Camera mirror", "On-demand pre-call webcam preview in header"),
     ("feeds", "RSS and JSON feeds", "User-configured information feeds in the card"),
 ]
@@ -162,6 +158,21 @@ class SettingsWindow(Adw.PreferencesWindow):
             else:
                 self.cfg[key] = txt
             self._apply(structural)
+
+        row.connect("apply", on_apply)
+        return row
+
+    def _shortcut_entry(self, key: str, title: str):
+        row = Adw.EntryRow(use_markup=False)
+        row.set_title(title)
+        row.set_text(str((self.cfg.get("shortcuts") or {}).get(key, "")))
+        row.set_show_apply_button(True)
+
+        def on_apply(r):
+            text = r.get_text().strip()[:64]
+            current = self.cfg.setdefault("shortcuts", {})
+            current[key] = text
+            self._apply()
 
         row.connect("apply", on_apply)
         return row
@@ -393,6 +404,24 @@ class SettingsWindow(Adw.PreferencesWindow):
         )
         page.add(look)
 
+        hotkeys = Adw.PreferencesGroup(
+            title="Global shortcuts",
+            description="Bound through the XDG GlobalShortcuts portal (KDE, GNOME 48+). "
+            "Compositors without the portal keep these unbound",
+        )
+        hotkeys.add(
+            self._switch(
+                "Enable global shortcuts",
+                "Ask the desktop for the hotkeys below; compositors without the "
+                "portal keep them unbound",
+                "shortcuts_enabled",
+            )
+        )
+        hotkeys.add(self._shortcut_entry("toggle", "Show / hide the island"))
+        hotkeys.add(self._shortcut_entry("dnd", "Toggle Do Not Disturb"))
+        hotkeys.add(self._shortcut_entry("lock", "Lock the session"))
+        page.add(hotkeys)
+
         behavior = Adw.PreferencesGroup(title="Behavior")
         click = Adw.ComboRow(
             title="Left click on the pill",
@@ -580,4 +609,57 @@ class SettingsWindow(Adw.PreferencesWindow):
         )
         cal.add(hook_row)
         page.add(cal)
+
+        agents = Adw.PreferencesGroup(
+            title="Coding agents",
+            description="Session hooks POST to 127.0.0.1:%d/agent with the bearer "
+            "token from ~/.local/share/ledge-pill/webhook-token"
+            % int(self.cfg.get("webhook_port", 17334) or 17334),
+        )
+        agents.add(
+            self._switch(
+                "Session tracking",
+                "Show running agent sessions and what they are doing in the card",
+                "coding_agents",
+                structural=True,
+                mod=True,
+            )
+        )
+        agents.add(
+            self._switch(
+                "In-island approvals",
+                "Off by default. Agents ask before running a tool and their hook waits "
+                "for Allow or Deny here instead of a terminal prompt",
+                "agent_approvals",
+            )
+        )
+        agents.add(
+            self._switch(
+                "Show the command being approved",
+                "Include the exact tool arguments in the prompt. Kept in memory only "
+                "and never written to disk",
+                "agent_show_commands",
+                structural=True,
+            )
+        )
+        agents.add(
+            self._switch(
+                "Open the card on approval",
+                "Expand the island so the buttons are one click away",
+                "agent_auto_expand",
+            )
+        )
+        timeout = Adw.SpinRow.new_with_range(10, 600, 5)
+        timeout.set_title("Approval timeout")
+        timeout.set_subtitle("Seconds to wait before the hook is denied")
+        timeout.set_value(self.cfg.get("agent_approval_timeout", 120))
+        timeout.connect(
+            "notify::value",
+            lambda r, _p: (
+                self.cfg.__setitem__("agent_approval_timeout", int(r.get_value())),
+                self._apply(),
+            ),
+        )
+        agents.add(timeout)
+        page.add(agents)
         return page

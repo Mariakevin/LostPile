@@ -19,6 +19,7 @@ from typing import ClassVar
 from gi.repository import GdkPixbuf, Gio, GLib, GObject
 
 from ledgepill import config
+from ledgepill.services.feeds import _OPENER as _HTTP_OPENER
 
 MPRIS_PREFIX = "org.mpris.MediaPlayer2."
 PLAYER_IFACE = "org.mpris.MediaPlayer2.Player"
@@ -498,7 +499,10 @@ class MprisService(GObject.Object):
                 else:
                     player.artist = str(artists or "")
                 player.album = str(meta.get("xesam:album", "") or "")
-                player.length_us = int(meta.get("mpris:length", 0) or 0)
+                try:
+                    player.length_us = int(meta.get("mpris:length", 0) or 0)
+                except (TypeError, ValueError):
+                    player.length_us = 0
                 player.track_id = str(meta.get("mpris:trackid", "") or "")
                 art = str(meta.get("mpris:artUrl", "") or "")
                 if art != player.art_url:
@@ -573,7 +577,7 @@ class MprisService(GObject.Object):
             tmp = f"{dest}.{threading.get_ident()}.tmp"
             try:
                 with (
-                    urllib.request.urlopen(url, timeout=10) as r,
+                    _HTTP_OPENER.open(url, timeout=10) as r,
                     open(tmp, "wb") as f,
                 ):
                     data = r.read(MAX_ART_BYTES)
@@ -656,6 +660,8 @@ class MprisService(GObject.Object):
         )
 
     def _on_playlists(self, bus, res, callback):
+        if self._stopped:
+            return
         try:
             rows = bus.call_finish(res).unpack()[0]
             callback([{"id": p[0], "name": p[1]} for p in rows])
@@ -689,6 +695,8 @@ class MprisService(GObject.Object):
         )
 
     def _on_track_ids(self, bus, res, callback):
+        if self._stopped:
+            return
         try:
             track_ids = list(bus.call_finish(res).unpack()[0])[:25]
         except GLib.Error:
@@ -711,6 +719,8 @@ class MprisService(GObject.Object):
         )
 
     def _on_tracks_meta(self, bus, res, callback):
+        if self._stopped:
+            return
         try:
             metas = bus.call_finish(res).unpack()[0]
         except GLib.Error:
@@ -750,8 +760,11 @@ class MprisService(GObject.Object):
         )
 
     def _on_position(self, bus, res, callback):
+        if self._stopped:
+            return
         try:
             pos = bus.call_finish(res).unpack()[0]
-        except GLib.Error:
+            pos_int = int(pos)
+        except (GLib.Error, TypeError, ValueError):
             return
-        callback(int(pos))
+        callback(pos_int)

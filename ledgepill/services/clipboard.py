@@ -319,9 +319,9 @@ class ClipboardService(GObject.Object):
             }
             if self._suppressed:
                 payload["suppressed"] = list(self._suppressed)[:MAX_HISTORY]
-            with open(tmp, "w", encoding="utf-8") as f:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(payload, f, ensure_ascii=False)
-            os.chmod(tmp, 0o600)
             os.replace(tmp, self.storage_path)
         except OSError:
             pass

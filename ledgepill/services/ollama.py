@@ -69,6 +69,7 @@ class OllamaService(GObject.Object):
         self.lmstudio_details: dict[str, dict] = {}
         self._model_caps: dict[str, list[str]] = {}
         self._no_tools_models: set[str] = set()
+        self._caps_lock = threading.Lock()
         self._base = _ollama_url()
         self._timer = 0
         self._busy = False
@@ -121,9 +122,10 @@ class OllamaService(GObject.Object):
 
     def model_supports_tools(self, model: str) -> bool:
         name = (model or "").strip()
-        if not name or name in self._no_tools_models:
-            return False
-        caps = self._model_caps.get(name)
+        with self._caps_lock:
+            if not name or name in self._no_tools_models:
+                return False
+            caps = self._model_caps.get(name)
         if caps is not None:
             return "tools" in caps
         return True
@@ -131,7 +133,8 @@ class OllamaService(GObject.Object):
     def mark_no_tools(self, model: str):
         name = (model or "").strip()
         if name:
-            self._no_tools_models.add(name)
+            with self._caps_lock:
+                self._no_tools_models.add(name)
 
     def record_metrics(
         self, tokens_per_sec: float, eval_tokens: int = 0, model: str = ""
@@ -180,7 +183,8 @@ class OllamaService(GObject.Object):
                 {"model": model, "messages": [], "keep_alive": keep_alive},
                 timeout=4.0,
             )
-            self.refresh_now()
+            gen = self._gen
+            GLib.idle_add(lambda g=gen: (g == self._gen and self.refresh_now(), False)[1])
             return True
         except _NET_ERRORS:
             return False
@@ -254,7 +258,9 @@ class OllamaService(GObject.Object):
             model = running[0] if running else (models[0] if models else "")
             status = "active" if running else "ready"
             available = True
-            if model and model not in self._model_caps:
+            with self._caps_lock:
+                need_caps = bool(model and model not in self._model_caps)
+            if need_caps:
                 try:
                     shown = self._post_json(
                         f"{self._base}/api/show", {"model": model}, timeout=1.2
@@ -352,7 +358,8 @@ class OllamaService(GObject.Object):
         self.lmstudio_loaded = list(lmstudio_loaded or [])
         self.lmstudio_details = dict(lmstudio_details or {})
         if caps_update is not None:
-            self._model_caps[caps_update[0]] = caps_update[1]
+            with self._caps_lock:
+                self._model_caps[caps_update[0]] = caps_update[1]
         self._busy = False
         self.emit("changed")
         return False

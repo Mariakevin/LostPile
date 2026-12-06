@@ -5,6 +5,24 @@ from __future__ import annotations
 from gi.repository import Gtk, Pango
 
 
+def _clear_children(container: Gtk.Widget):
+    """Remove all child widgets/rows from a Gtk.Box or Gtk.ListBox."""
+    if isinstance(container, Gtk.ListBox):
+        while (row := container.get_row_at_index(0)) is not None:
+            container.remove(row)
+    else:
+        while (child := container.get_first_child()) is not None:
+            container.remove(child)
+
+
+def _set_css_class(widget: Gtk.Widget, css_class: str, active: bool):
+    """Add or remove a CSS class based on a boolean state."""
+    if active:
+        widget.add_css_class(css_class)
+    else:
+        widget.remove_css_class(css_class)
+
+
 def _section_title(text: str) -> Gtk.Label:
     lbl = Gtk.Label(label=text, xalign=0)
     lbl.add_css_class("section-title")

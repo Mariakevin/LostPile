@@ -8,9 +8,11 @@ from gi.repository import Gio, GLib, Gtk, Pango
 
 from ledgepill.ui.panels import (
     _badge,
+    _clear_children,
     _icon_btn,
     _section_card,
     _section_title,
+    _set_css_class,
     build_dock_tile,
 )
 
@@ -76,12 +78,18 @@ class _ExpandedListsMixin:
         parent.append(self.notif_group)
 
         self._refresh_notifications()
-        self.notifier.connect("notified", lambda *_: self._refresh_notifications())
+        h1 = self.notifier.connect(
+            "notified", lambda *_: self._refresh_notifications()
+        )
+        if hasattr(self, "_sig_conns"):
+            self._sig_conns.append((self.notifier, h1))
         if hasattr(self.notifier, "connect"):
             try:
-                self.notifier.connect(
+                h2 = self.notifier.connect(
                     "history-changed", lambda *_: self._refresh_notifications()
                 )
+                if hasattr(self, "_sig_conns"):
+                    self._sig_conns.append((self.notifier, h2))
             except TypeError:
                 pass
 
@@ -106,14 +114,19 @@ class _ExpandedListsMixin:
                 e.get("time", 0),
                 e.get("summary", ""),
                 e.get("body", "")[:120],
+                e.get("id", 0),
+                tuple(
+                    (a.get("key"), a.get("label"))
+                    for a in e.get("action_items") or []
+                    if isinstance(a, dict)
+                ),
             )
             for idx, e in enumerate(shown)
         )
         if snap == self._notif_snap:
             return
         self._notif_snap = snap
-        while (row := self.notif_list.get_row_at_index(0)) is not None:
-            self.notif_list.remove(row)
+        _clear_children(self.notif_list)
         for idx, entry in enumerate(shown):
             row = Gtk.ListBoxRow()
             row.set_activatable(False)
@@ -128,9 +141,13 @@ class _ExpandedListsMixin:
             app_lbl.add_css_class("tile-sub")
             app_lbl.set_ellipsize(Pango.EllipsizeMode.END)
             ts = entry.get("time", 0)
-            time_lbl = Gtk.Label(
-                label=time.strftime("%H:%M", time.localtime(ts)) if ts else ""
-            )
+            ts_str = ""
+            if ts:
+                try:
+                    ts_str = time.strftime("%H:%M", time.localtime(float(ts)))
+                except (TypeError, ValueError, OSError, OverflowError):
+                    ts_str = ""
+            time_lbl = Gtk.Label(label=ts_str)
             time_lbl.add_css_class("tile-sub")
             top.append(app_lbl)
             top.append(time_lbl)
@@ -146,6 +163,28 @@ class _ExpandedListsMixin:
                 body_lbl.set_ellipsize(Pango.EllipsizeMode.END)
                 body_lbl.add_css_class("list-sub")
                 box.append(body_lbl)
+
+            actions = [
+                item
+                for item in entry.get("action_items") or []
+                if isinstance(item, dict) and item.get("key")
+            ]
+            if actions and hasattr(self.notifier, "invoke_action"):
+                act_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+                act_row.set_margin_top(2)
+                for item in actions:
+                    btn = Gtk.Button(
+                        label=str(item.get("label") or item.get("key") or "Open")[:32]
+                    )
+                    btn.add_css_class("notif-action-btn")
+                    btn.connect(
+                        "clicked",
+                        lambda _b, e=entry, k=item["key"]: self.notifier.invoke_action(
+                            e, k
+                        ),
+                    )
+                    act_row.append(btn)
+                box.append(act_row)
 
             rm = _icon_btn("window-close-symbolic", "Dismiss notification")
             rm.set_valign(Gtk.Align.CENTER)
@@ -227,17 +266,16 @@ class _ExpandedListsMixin:
         )
 
         self._refresh_clipboard()
-        self.clipboard.connect("changed", lambda *_: self._refresh_clipboard())
+        hc = self.clipboard.connect("changed", lambda *_: self._refresh_clipboard())
+        if hasattr(self, "_sig_conns"):
+            self._sig_conns.append((self.clipboard, hc))
 
     def _set_clipboard_open(self, opened: bool):
         self._clip_open = bool(opened)
         if hasattr(self, "clip_revealer"):
             self.clip_revealer.set_reveal_child(self._clip_open)
         if hasattr(self, "clip_toggle_btn"):
-            if self._clip_open:
-                self.clip_toggle_btn.add_css_class("dock-tile--active")
-            else:
-                self.clip_toggle_btn.remove_css_class("dock-tile--active")
+            _set_css_class(self.clip_toggle_btn, "dock-tile--active", self._clip_open)
         if hasattr(self, "clip_chevron"):
             self.clip_chevron.set_from_icon_name(
                 "pan-up-symbolic" if self._clip_open else "pan-down-symbolic"
@@ -336,8 +374,7 @@ class _ExpandedListsMixin:
         if snap == self._clip_snap:
             return
         self._clip_snap = snap
-        while (row := self.clip_list.get_row_at_index(0)) is not None:
-            self.clip_list.remove(row)
+        _clear_children(self.clip_list)
         self._clip_visible_indices = []
         for idx, text in shown:
             self._clip_visible_indices.append(idx)
@@ -476,13 +513,14 @@ class _ExpandedListsMixin:
         self._feed_urls = []
         parent.append(self.feed_group)
         self.feed_group.set_visible(False)
-        self.feeds.connect("changed", lambda *_: self._refresh_feeds())
+        hf = self.feeds.connect("changed", lambda *_: self._refresh_feeds())
+        if hasattr(self, "_sig_conns"):
+            self._sig_conns.append((self.feeds, hf))
 
     def _refresh_feeds(self):
         if not hasattr(self, "feed_list"):
             return
-        while (row := self.feed_list.get_row_at_index(0)) is not None:
-            self.feed_list.remove(row)
+        _clear_children(self.feed_list)
         entries = self.feeds.items if self.feeds is not None else []
         shown = list(entries[:12])
         self._feed_urls = [item.get("url", "") for item in shown]
@@ -508,7 +546,8 @@ class _ExpandedListsMixin:
                 box.append(preview)
             row = Gtk.ListBoxRow()
             row.set_child(box)
-            row.set_activatable(bool(item.get("url")))
+            row_url = str(item.get("url") or "")
+            row.set_activatable(row_url.startswith(("https://", "http://")))
             self.feed_list.append(row)
 
     def _on_feed_activate(self, _list, row):

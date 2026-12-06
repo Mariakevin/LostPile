@@ -46,6 +46,7 @@ class BrightnessService(GObject.Object):
         self._kde_display = ""
         self._kde_path = ""
         self._kde_max = 0
+        self._stopped = False
         self._backend = self._detect_backend()
         if self._backend == "kde":
             self._subscribe_kde()
@@ -55,6 +56,7 @@ class BrightnessService(GObject.Object):
             self._watch_sysfs()
 
     def stop(self):
+        self._stopped = True
         if self._watch_timer:
             GLib.source_remove(self._watch_timer)
             self._watch_timer = 0
@@ -283,10 +285,12 @@ class BrightnessService(GObject.Object):
     def _on_kde_screen_signal(
         self, _bus, _sender, _path, _interface, signal, parameters, _data
     ):
+        if self._stopped:
+            return
         values = parameters.unpack()
-        if signal == "BrightnessChanged" and values[0] == self._kde_display:
+        if signal == "BrightnessChanged" and len(values) >= 2 and values[0] == self._kde_display:
             self._apply_raw_brightness(values[1], self._kde_max)
-        elif signal == "BrightnessRangeChanged" and values[0] == self._kde_display:
+        elif signal == "BrightnessRangeChanged" and len(values) >= 3 and values[0] == self._kde_display:
             self._kde_max = int(values[1])
             self._apply_raw_brightness(values[2], self._kde_max)
         elif signal in {"DisplayAdded", "DisplayRemoved"}:
@@ -302,8 +306,12 @@ class BrightnessService(GObject.Object):
     def _on_kde_legacy_signal(
         self, _bus, _sender, _path, _interface, signal, parameters, _data
     ):
+        if self._stopped:
+            return
         if signal == "brightnessChanged":
-            self._apply_raw_brightness(parameters.unpack()[0], self._kde_max)
+            values = parameters.unpack()
+            if values:
+                self._apply_raw_brightness(values[0], self._kde_max)
         else:
             self._query_kde()
 
@@ -357,6 +365,8 @@ class BrightnessService(GObject.Object):
                 continue
 
     def _on_sysfs_changed(self, _mon, _file, _other, event):
+        if self._stopped:
+            return
         if event not in (
             Gio.FileMonitorEvent.CHANGED,
             Gio.FileMonitorEvent.CHANGES_DONE_HINT,
@@ -369,7 +379,7 @@ class BrightnessService(GObject.Object):
 
     def _query_async_once(self):
         self._watch_timer = 0
-        if not self._backend:
+        if self._stopped or not self._backend:
             return False
         if self._backend == "kde":
             self._query_kde()
@@ -385,6 +395,8 @@ class BrightnessService(GObject.Object):
         return False
 
     def _on_query_out(self, proc, res):
+        if self._stopped:
+            return
         try:
             _ok, out, err = proc.communicate_utf8_finish(res)
         except GLib.Error:
@@ -492,6 +504,9 @@ class BrightnessService(GObject.Object):
             self._flush_set()
 
     def _on_kde_set_done(self, bus, res, percent: int):
+        if self._stopped:
+            self._set_busy = False
+            return
         try:
             bus.call_finish(res)
             changed = percent != self.percent
@@ -505,6 +520,9 @@ class BrightnessService(GObject.Object):
         self._flush_set()
 
     def _on_set_done(self, proc, res, value: int):
+        if self._stopped:
+            self._set_busy = False
+            return
         try:
             ok = proc.wait_check_finish(res)
         except GLib.Error:

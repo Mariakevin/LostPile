@@ -766,7 +766,7 @@ class ServicesTest(unittest.TestCase):
             f.write("144\n")
             fps_path = f.name
         try:
-            with mock.patch.dict(os.environ, {"LOST_ISLAND_FPS_FILE": fps_path}):
+            with mock.patch.dict(os.environ, {"LEDGE_PILL_FPS_FILE": fps_path}):
                 svc = SystemService()
                 self.assertEqual(svc._read_fps(), 144)
                 svc.stop()

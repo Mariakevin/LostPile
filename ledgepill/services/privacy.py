@@ -49,9 +49,12 @@ class PrivacyService(GObject.Object):
         self._has_video_devs = any(
             name.startswith("video") for name in _safe_listdir("/dev")
         )
+        self._mic_handler = 0
         if self.audio is not None:
             self.mic_active = bool(getattr(self.audio, "mic_in_use", False))
-            self.audio.connect("mic-activity", self._on_mic_activity)
+            self._mic_handler = self.audio.connect(
+                "mic-activity", self._on_mic_activity
+            )
 
     @property
     def _gen(self):
@@ -70,6 +73,8 @@ class PrivacyService(GObject.Object):
         self._privacy_generation = value
 
     def _on_mic_activity(self, _svc, active: bool):
+        if self._stopped:
+            return
         if active != self.mic_active:
             self.mic_active = active
             if active:
@@ -84,6 +89,9 @@ class PrivacyService(GObject.Object):
 
     def stop(self):
         self._stopped = True
+        if self.audio is not None and self._mic_handler:
+            self.audio.disconnect(self._mic_handler)
+            self._mic_handler = 0
         if self._timer:
             GLib.source_remove(self._timer)
             self._timer = 0
@@ -92,6 +100,8 @@ class PrivacyService(GObject.Object):
         self._pw_busy = False
 
     def _tick(self) -> bool:
+        if self._stopped:
+            return False
         self.refresh_now()
         return True
 
@@ -184,7 +194,9 @@ class PrivacyService(GObject.Object):
         if self._stopped or (gen is not None and gen != self._privacy_generation):
             return
         try:
-            _ok, out, _err = proc.communicate_utf8_finish(res)
+            ok, out, _err = proc.communicate_utf8_finish(res)
+            if not ok or not proc.get_successful():
+                return
             objs = json.loads(out or "[]")
         except (GLib.Error, ValueError):
             return

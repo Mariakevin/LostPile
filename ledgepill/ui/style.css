@@ -379,27 +379,6 @@ scale.seek slider:hover {
   color: #0c0c0e;
 }
 
-.inline-mute-btn {
-  background: transparent;
-  border: none;
-  border-radius: 0;
-  min-width: 30px;
-  min-height: 30px;
-  padding: 0;
-  color: rgba(242, 242, 244, 0.85);
-  -gtk-icon-size: 14px;
-  transition: color 140ms ease;
-}
-
-.inline-mute-btn:hover {
-  background: transparent;
-  color: #ffffff;
-}
-
-.inline-mute-btn:checked {
-  color: #fda4af;
-}
-
 .tile-btn {
   background: rgba(255, 255, 255, 0.08);
   border: none;
@@ -522,28 +501,6 @@ menubutton.chip-btn > button:checked {
   background: @accent;
   border-color: alpha(@accent, 0.65);
   color: #0c0c0e;
-}
-
-.toggle-btn {
-  background: rgba(255, 255, 255, 0.07);
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  border-radius: 99px;
-  min-width: 44px;
-  min-height: 44px;
-  color: #f2f2f4;
-  -gtk-icon-size: 17px;
-  transition: background 160ms ease, box-shadow 160ms ease, border-color 160ms ease;
-}
-
-.toggle-btn:hover {
-  background: rgba(255, 255, 255, 0.13);
-}
-
-.toggle-btn:checked {
-  background: @accent;
-  color: #0c0c0e;
-  box-shadow: 0 0 14px alpha(@accent, 0.45);
-  border-color: alpha(@accent, 0.60);
 }
 
 /* ---- notifications & clipboard lists ---- */
@@ -913,13 +870,6 @@ menubutton.chip-btn > button:checked {
   font-size: 12px;
 }
 
-.taskbar-keyboard-row {
-  background: rgba(255, 255, 255, 0.035);
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  border-radius: 10px;
-  padding: 5px 6px;
-}
-
 .clip-row {
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid rgba(255, 255, 255, 0.05);
@@ -984,15 +934,6 @@ menubutton.chip-btn > button:checked {
   background: alpha(@accent, 0.20);
   border-color: alpha(@accent, 0.48);
   color: @accent;
-}
-
-.role-pill {
-  background: rgba(255, 255, 255, 0.07);
-  border-radius: 99px;
-  padding: 1px 6px;
-  font-size: 9px;
-  font-weight: 700;
-  color: rgba(242, 242, 244, 0.72);
 }
 
 .chat-bubble-user {
@@ -1228,19 +1169,6 @@ entry.ai-entry {
   background: rgba(255, 255, 255, 0.04);
 }
 
-.clip-toggle-btn {
-  background: transparent;
-  border: none;
-  border-radius: 12px;
-  padding: 2px 4px;
-  color: #f2f2f4;
-  transition: background 140ms ease;
-}
-
-.clip-toggle-btn:hover {
-  background: rgba(255, 255, 255, 0.06);
-}
-
 .ai-confirm-bar {
   background: rgba(245, 158, 11, 0.14);
   border: 1px solid rgba(245, 158, 11, 0.36);
@@ -1281,48 +1209,6 @@ entry.ai-entry {
   color: rgba(242, 242, 244, 0.90);
 }
 
-.audio-drawer {
-  padding: 10px 12px;
-  background: rgba(255, 255, 255, 0.055);
-  border-color: alpha(@accent, 0.28);
-}
-
-.audio-drawer-head {
-  padding: 2px 2px 4px 2px;
-}
-
-.audio-subcard {
-  background: rgba(255, 255, 255, 0.035);
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  border-radius: 12px;
-  padding: 8px 10px;
-}
-
-.mic-pill-btn {
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 99px;
-  min-width: 0;
-  min-height: 24px;
-  padding: 2px 10px;
-  font-size: 11px;
-  font-weight: 600;
-  color: rgba(242, 242, 244, 0.88);
-  -gtk-icon-size: 12px;
-  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
-}
-
-.mic-pill-btn:hover {
-  background: rgba(255, 255, 255, 0.12);
-}
-
-.mic-pill-btn--muted,
-.mic-pill-btn:checked {
-  background: rgba(255, 69, 58, 0.18);
-  border-color: rgba(255, 69, 58, 0.42);
-  color: #ff6961;
-}
-
 .chip-btn--accent {
   color: @accent;
   background: alpha(@accent, 0.14);
@@ -1347,4 +1233,66 @@ entry.ai-entry {
   border-radius: 12px;
   background: rgba(0, 0, 0, 0.45);
   border: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+/* ---- coding agents ---- */
+.agent-row {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 12px;
+  padding: 6px 8px;
+}
+
+.agent-row--attention {
+  background: alpha(@accent, 0.10);
+  border-color: alpha(@accent, 0.38);
+}
+
+.agent-command {
+  font-family: monospace;
+  font-size: 10.5px;
+  color: rgba(242, 242, 244, 0.66);
+  background: rgba(0, 0, 0, 0.28);
+  border-radius: 8px;
+  padding: 2px 6px;
+}
+
+.agent-approve-btn,
+.agent-deny-btn,
+.notif-action-btn {
+  min-height: 22px;
+  padding: 1px 10px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  color: rgba(242, 242, 244, 0.88);
+}
+
+.agent-approve-btn {
+  background: alpha(@accent, 0.20);
+  border-color: alpha(@accent, 0.45);
+  color: @accent;
+}
+.agent-approve-btn:hover {
+  background: alpha(@accent, 0.32);
+}
+.agent-deny-btn:hover,
+.notif-action-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.agent-state--active,
+.agent-state--working {
+  color: @accent;
+}
+.agent-state--attention {
+  color: #ffd166;
+}
+.agent-state--error {
+  color: #ff6b6b;
+}
+.agent-state--done {
+  color: #7ee787;
 }

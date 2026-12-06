@@ -22,6 +22,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from ledgepill import APP_ID, __version__, config
+from ledgepill.services.agents import AgentService
 from ledgepill.services.audio import AudioService
 from ledgepill.services.bluetooth import BluetoothService
 from ledgepill.services.brightness import BrightnessService
@@ -43,6 +44,7 @@ from ledgepill.services.ollama import OllamaService
 from ledgepill.services.power import PowerService
 from ledgepill.services.privacy import PrivacyService
 from ledgepill.services.productivity import ProductivityService
+from ledgepill.services.shortcuts import ShortcutsService
 from ledgepill.services.system import SystemService
 from ledgepill.services.system_agent import SystemAgent
 from ledgepill.services.todos import TodoService
@@ -50,6 +52,7 @@ from ledgepill.services.weather import WeatherService
 from ledgepill.services.webhook import WebhookService
 from ledgepill.ui.expanded import _hex_rgb
 from ledgepill.ui.island import Island
+from ledgepill.ui.theme import build_island_css
 
 CSS_PATH = os.path.join(os.path.dirname(__file__), "ui", "style.css")
 _GDK_LOG_FILTER_INSTALLED = False
@@ -167,6 +170,9 @@ class LedgePill(Adw.Application):
         self.todos = None
         self.calendar = None
         self.webhook = None
+        self.agents = None
+        self.shortcuts = None
+        self._shortcuts_sig: tuple | None = None
         for opt, short, desc, arg in (
             ("toggle", "t", "Expand/collapse the island", GLib.OptionArg.NONE),
             ("ai", "a", "Expand straight to AI Assistant", GLib.OptionArg.NONE),
@@ -219,8 +225,11 @@ class LedgePill(Adw.Application):
             if raw:
                 parts = raw.split(":", 2)
                 agent = parts[0].strip() or "Agent"
-                state = parts[1].strip().lower() if len(parts) > 1 else "attention"
+                state = (parts[1].strip().lower() or "attention") if len(parts) > 1 else "attention"
                 msg = parts[2].strip() if len(parts) > 2 else ""
+                self._on_agent_session(
+                    {"agent": agent, "state": state, "message": msg}
+                )
                 self._on_agent_event(agent, state, msg)
         if opts.contains("cycle") and self.island:
             self.island.pill.cycle(+1)
@@ -350,14 +359,12 @@ class LedgePill(Adw.Application):
             productivity=self.productivity,
             todos=self.todos,
             calendar=self.calendar,
+            agents=self.agents,
             on_dnd_change=self._set_dnd,
             on_expand_change=self._on_expand_change,
             on_mascot_active=self._sync_cursor_watcher,
         )
-        rgb = _hex_rgb(self._active_accent())
-        self.island.expanded.ring.accent = rgb
-        self.island.pill.mascot.accent = rgb
-        self.island.pill.halo.accent = rgb
+        self._sync_accent_widgets(redraw=False)
         self._wire_services()
         self.win.set_child(self.island)
         self.win.connect("close-request", self._on_win_close_request)
@@ -531,6 +538,19 @@ class LedgePill(Adw.Application):
         probe = Gdk.RGBA()
         return accent if probe.parse(accent) else "#ff9f0a"
 
+    def _sync_accent_widgets(self, redraw: bool = True):
+        if self.island is None:
+            return
+        rgb = _hex_rgb(self._active_accent())
+        for widget in (
+            self.island.expanded.ring,
+            self.island.pill.mascot,
+            self.island.pill.halo,
+        ):
+            widget.accent = rgb
+            if redraw:
+                widget.queue_draw()
+
     def _load_css(self):
         display = Gdk.Display.get_default()
         if display is None:
@@ -538,41 +558,12 @@ class LedgePill(Adw.Application):
         if self._css_provider:
             Gtk.StyleContext.remove_provider_for_display(display, self._css_provider)
         provider = Gtk.CssProvider()
-        accent = self._active_accent()
-        try:
-            opacity = min(1.0, max(0.3, float(self.cfg.get("opacity", 1.0))))
-        except (TypeError, ValueError):
-            opacity = 1.0
-        glass_top = min(1.0, round(opacity * 0.96, 3))
-        theme_css = (
-            f".island.theme-obsidian {{ background-color: rgba(12, 12, 14, {opacity}); }}\n"
-            f".island.theme-liquid-glass {{ background-color: rgba(14, 16, 22, {opacity}); "
-            f"background-image: linear-gradient(180deg, rgba(28, 32, 42, {glass_top}), "
-            f"rgba(12, 14, 20, {opacity})); }}\n"
-            f".island.theme-liquid-glass.island--media {{ background-color: rgba(14, 16, 22, {opacity}); "
-            f"background-image: linear-gradient(180deg, alpha(@accent, 0.16), rgba(14, 16, 22, 0) 58%), "
-            f"linear-gradient(180deg, rgba(28, 32, 42, {glass_top}), rgba(12, 14, 20, {opacity})); }}\n"
-            f".island.theme-frosted {{ background-color: rgba(24, 27, 34, {opacity}); }}\n"
-            f".island.theme-midnight {{ background-color: rgba(8, 12, 26, {opacity}); }}\n"
-            f".island.theme-amber {{ background-color: rgba(24, 16, 10, {opacity}); }}\n"
+        css = build_island_css(
+            CSS_PATH,
+            self._active_accent(),
+            self.cfg.get("opacity", 1.0),
+            str(self.cfg.get("custom_font", "") or ""),
         )
-        font = (
-            str(self.cfg.get("custom_font", "") or "")
-            .replace('"', "")
-            .replace("\n", "")
-            .replace(";", "")
-            .strip()
-        )
-        font_rule = f'.island, .island * {{ font-family: "{font}"; }}\n' if font else ""
-        with open(CSS_PATH) as f:
-            css = (
-                f"@define-color accent {accent};\n"
-                f"@define-color island_bg rgba(12, 12, 14, {opacity});\n"
-                + font_rule
-                + f.read()
-                + "\n"
-                + theme_css
-            )
         provider.load_from_string(css)
         Gtk.StyleContext.add_provider_for_display(
             display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
@@ -600,6 +591,9 @@ class LedgePill(Adw.Application):
             return
         self._sync_dynamic_accent(reload_css=False)
         self._load_css()
+        if self.agents is not None:
+            self.agents.apply_config(self.cfg)
+        self._sync_shortcuts()
         if self.weather is not None:
             self.weather.set_city(self.cfg.get("weather_city", ""))
         if self._layer_shell and self.win:
@@ -607,18 +601,10 @@ class LedgePill(Adw.Application):
         if self.island:
             self.island.refresh_style()
             self._apply_fullscreen_state()
-            rgb = _hex_rgb(self._active_accent())
-            self.island.expanded.ring.accent = rgb
-            self.island.expanded.ring.queue_draw()
-            self.island.pill.mascot.accent = rgb
-            self.island.pill.mascot.queue_draw()
-            self.island.pill.halo.accent = rgb
-            self.island.pill.halo.queue_draw()
+            self._sync_accent_widgets(redraw=True)
             self.island.on_media_changed()
             self.island.expanded.refresh_battery()
             self.island.expanded._refresh_big_clock()
-            if hasattr(self.island.expanded, "_sync_opacity_ui"):
-                self.island.expanded._sync_opacity_ui()
             if self.island.expanded.ai_panel is not None:
                 self.island.expanded.ai_panel.refresh()
             self.island.pill.show_battery(self.power.percentage, self.power.charging)
@@ -629,10 +615,10 @@ class LedgePill(Adw.Application):
         self._rebuilding = True
         self.hold()
         try:
-            self._stop_services()
             if self.win:
                 self.win.destroy()
             self.win = self.island = None
+            self._stop_services()
             self._build_services()
             self._sync_dynamic_accent(reload_css=False)
             self._load_css()
@@ -646,6 +632,8 @@ class LedgePill(Adw.Application):
     def _stop_services(self):
         for svc in (
             self.cursor_watcher,
+            self.shortcuts,
+            self.agents,
             self.webhook,
             self.cava,
             self.lyrics,
@@ -671,6 +659,9 @@ class LedgePill(Adw.Application):
                 svc.stop()
         self.cursor_watcher = None
         self.system_agent = None
+        self.shortcuts = None
+        self._shortcuts_sig = None
+        self.agents = None
 
     def _build_services(self):
         mods = self.cfg.get("modules", {})
@@ -716,13 +707,32 @@ class LedgePill(Adw.Application):
         self.feeds = (
             FeedService(self.cfg.get("feeds", [])) if mods.get("feeds", True) else None
         )
+        self.agents = (
+            AgentService(
+                approvals_enabled=self.cfg.get("agent_approvals", False),
+                show_commands=self.cfg.get("agent_show_commands", False),
+                approval_timeout=self.cfg.get("agent_approval_timeout", 120),
+            )
+            if mods.get("coding_agents", True)
+            else None
+        )
+        if self.agents is not None:
+            self.agents.connect("approval-requested", self._on_approval_requested)
+        self.shortcuts = ShortcutsService(
+            self.cfg.get("shortcuts") or {},
+            enabled=bool(self.cfg.get("shortcuts_enabled", True)),
+        )
         self.webhook = (
             WebhookService(
                 self._on_webhook_message,
                 self.cfg.get("webhook_port", 17334),
                 on_agent_event=self._on_agent_event,
+                on_agent_session=self._on_agent_session,
+                on_approval=(
+                    self._on_approval_request if self.agents is not None else None
+                ),
             )
-            if mods.get("notifications", True)
+            if mods.get("notifications", True) or mods.get("coding_agents", True)
             else None
         )
         self.privacy = (
@@ -797,7 +807,82 @@ class LedgePill(Adw.Application):
                 return
         self.island.pill.show_activity("", state="idle")
 
+    def _on_agent_session(self, event: dict):
+        if self.agents is None:
+            return
+        self.agents.update(
+            agent=event.get("agent", "Agent"),
+            state=event.get("state", "active"),
+            message=event.get("message", ""),
+            session=event.get("session", ""),
+            project=event.get("project", ""),
+            tool=event.get("tool", ""),
+        )
+
+    def _on_approval_request(self, request: dict) -> str | None:
+        """Run on the webhook thread; blocks until the island answers."""
+        if self.agents is None:
+            return None
+        return self.agents.request_approval(
+            session=request.get("session", ""),
+            agent=request.get("agent") or "Agent",
+            project=request.get("project", ""),
+            tool=request.get("tool", ""),
+            detail=request.get("detail", ""),
+            command=request.get("command", ""),
+        )
+
+    def _on_approval_requested(self, _svc, token: str):
+        if self.agents is None or self.island is None:
+            return
+        request = next(
+            (
+                req
+                for req in self.agents.pending_approvals()
+                if req.get("token") == token
+            ),
+            None,
+        )
+        if request is None:
+            return
+        if self.cfg.get("agent_auto_expand", True):
+            self.island.expand()
+        else:
+            self.island.show_peek(
+                self.island.peek.show_agent_approval,
+                request.get("agent", "Agent"),
+                request.get("tool", ""),
+                request.get("project", ""),
+                priority=98,
+                key=f"approval:{token}",
+            )
+
+    def _on_shortcut(self, _svc, action: str):
+        if action == "toggle" and self.island is not None:
+            self.island.toggle()
+        elif action == "dnd":
+            self._set_dnd(not bool(self.cfg.get("do_not_disturb", False)))
+        elif action == "lock" and self.desktop is not None:
+            self.desktop.power_action("lock")
+
+    def _sync_shortcuts(self, force: bool = False):
+        """(Re)bind hotkeys when the accelerators or the switch change."""
+        if self.shortcuts is None:
+            return
+        enabled = bool(self.cfg.get("shortcuts_enabled", True))
+        sig = (enabled, tuple(sorted((self.cfg.get("shortcuts") or {}).items())))
+        if not force and sig == self._shortcuts_sig:
+            return
+        self._shortcuts_sig = sig
+        self.shortcuts.enabled = enabled
+        if not enabled:
+            self.shortcuts.stop()
+            return
+        self.shortcuts.rebind(self.cfg.get("shortcuts") or {})
+
     def _on_agent_event(self, _agent: str, state: str, _message: str):
+        if self.agents is None:
+            return
         clean_state = (state or "active").strip().lower()
         if clean_state == "idle":
             self._sync_pill_activity()
@@ -846,14 +931,7 @@ class LedgePill(Adw.Application):
             self._dynamic_accent = col
             if reload_css:
                 self._load_css()
-                if self.island is not None:
-                    rgb = _hex_rgb(self._active_accent())
-                    self.island.expanded.ring.accent = rgb
-                    self.island.expanded.ring.queue_draw()
-                    self.island.pill.mascot.accent = rgb
-                    self.island.pill.mascot.queue_draw()
-                    self.island.pill.halo.accent = rgb
-                    self.island.pill.halo.queue_draw()
+                self._sync_accent_widgets(redraw=True)
 
     def _wire_services(self):
         isl = self.island
@@ -997,6 +1075,17 @@ class LedgePill(Adw.Application):
         self._sync_pill_activity()
         if self.webhook:
             self.webhook.start()
+        if self.shortcuts is not None:
+            self.shortcuts.connect("activated", self._on_shortcut)
+            self.shortcuts.connect(
+                "bound",
+                lambda _s, ok, msg: (
+                    None
+                    if ok
+                    else print(f"ledge-pill: shortcuts: {msg}", file=sys.stderr)
+                ),
+            )
+            self._sync_shortcuts(force=True)
         if self.calendar:
             self.calendar.connect(
                 "upcoming-alert",

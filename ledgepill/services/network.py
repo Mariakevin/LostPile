@@ -188,7 +188,7 @@ class NetworkService(GObject.Object):
             ok, out, _err = proc.communicate_utf8_finish(res)
         except GLib.Error:
             return
-        if ok:
+        if ok and proc.get_successful():
             nets = self.parse_nmcli_wifi(out or "")
             if nets != self.wifi_networks:
                 self.wifi_networks = nets
@@ -210,8 +210,10 @@ class NetworkService(GObject.Object):
         if self._stopped:
             return
         try:
-            _ok, out, _err = proc.communicate_utf8_finish(res)
+            ok, out, _err = proc.communicate_utf8_finish(res)
         except GLib.Error:
+            return
+        if not ok or not proc.get_successful():
             return
         ip = self.parse_nmcli_ip(out or "")
         if ip != self.ip_address:

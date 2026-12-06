@@ -78,7 +78,7 @@ class ProductivityService(GObject.Object):
     def resolve_pending_action(self, approved: bool):
         act = self.pending_action
         self.pending_action = None
-        if approved and act is not None and callable(act[1]):
+        if not self._stopped and approved and act is not None and callable(act[1]):
             act[1]()
 
     def start(self):
@@ -305,6 +305,7 @@ class ProductivityService(GObject.Object):
             ok = False
         except (
             http.client.HTTPException,
+            IndexError,
             OSError,
             TimeoutError,
             TypeError,
@@ -663,13 +664,14 @@ def _extract_lmstudio_stats(data: dict) -> dict | None:
     return None
 
 
-def _stream_ollama_chat(
+def _stream_chat_lines(
     url: str,
     payload: dict,
     on_token=None,
     cancel_event: threading.Event | None = None,
     timeout: float = 180,
-) -> tuple[str, dict | None]:
+):
+    """Yield decoded non-empty lines and provide a throttled token emitter."""
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
@@ -677,32 +679,50 @@ def _stream_ollama_chat(
         method="POST",
     )
     parts: list[str] = []
-    stats: dict | None = None
     last_emit = 0.0
+
+    def emit_chunk(chunk: str):
+        nonlocal last_emit
+        if not chunk:
+            return
+        parts.append(chunk)
+        now = time.monotonic()
+        if on_token is not None and (now - last_emit) >= 0.075:
+            last_emit = now
+            shown = _strip_thinking("".join(parts))
+            if shown:
+                on_token(shown)
+
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         for raw_line in resp:
             if cancel_event is not None and cancel_event.is_set():
                 break
             line = raw_line.decode("utf-8", "replace").strip()
-            if not line:
-                continue
-            try:
-                pkt = json.loads(line)
-            except ValueError:
-                continue
-            msg = pkt.get("message") or {}
-            chunk = str(msg.get("content") or "")
-            if chunk:
-                parts.append(chunk)
-                now = time.monotonic()
-                if on_token is not None and (now - last_emit) >= 0.075:
-                    last_emit = now
-                    shown = _strip_thinking("".join(parts))
-                    if shown:
-                        on_token(shown)
-            if pkt.get("done"):
-                stats = _extract_ollama_stats(pkt)
-                break
+            if line:
+                yield line, parts, emit_chunk
+
+
+def _stream_ollama_chat(
+    url: str,
+    payload: dict,
+    on_token=None,
+    cancel_event: threading.Event | None = None,
+    timeout: float = 180,
+) -> tuple[str, dict | None]:
+    stats: dict | None = None
+    parts: list[str] = []
+    for line, parts, emit_chunk in _stream_chat_lines(
+        url, payload, on_token=on_token, cancel_event=cancel_event, timeout=timeout
+    ):
+        try:
+            pkt = json.loads(line)
+        except ValueError:
+            continue
+        msg = pkt.get("message") or {}
+        emit_chunk(str(msg.get("content") or ""))
+        if pkt.get("done"):
+            stats = _extract_ollama_stats(pkt)
+            break
     return _strip_thinking("".join(parts)), stats
 
 
@@ -713,45 +733,28 @@ def _stream_openai_chat(
     cancel_event: threading.Event | None = None,
     timeout: float = 180,
 ) -> tuple[str, dict | None]:
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "User-Agent": "ledge-pill"},
-        method="POST",
-    )
-    parts: list[str] = []
     stats: dict | None = None
-    last_emit = 0.0
+    parts: list[str] = []
     t0 = time.monotonic()
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        for raw_line in resp:
-            if cancel_event is not None and cancel_event.is_set():
-                break
-            line = raw_line.decode("utf-8", "replace").strip()
-            if not line or not line.startswith("data:"):
-                continue
-            data_str = line[5:].strip()
-            if data_str == "[DONE]":
-                break
-            try:
-                pkt = json.loads(data_str)
-            except ValueError:
-                continue
-            choices = pkt.get("choices") or []
-            if choices:
-                delta = choices[0].get("delta") or {}
-                chunk = str(delta.get("content") or "")
-                if chunk:
-                    parts.append(chunk)
-                    now = time.monotonic()
-                    if on_token is not None and (now - last_emit) >= 0.075:
-                        last_emit = now
-                        shown = _strip_thinking("".join(parts))
-                        if shown:
-                            on_token(shown)
-            extracted = _extract_lmstudio_stats(pkt)
-            if extracted:
-                stats = extracted
+    for line, parts, emit_chunk in _stream_chat_lines(
+        url, payload, on_token=on_token, cancel_event=cancel_event, timeout=timeout
+    ):
+        if not line.startswith("data:"):
+            continue
+        data_str = line[5:].strip()
+        if data_str == "[DONE]":
+            break
+        try:
+            pkt = json.loads(data_str)
+        except ValueError:
+            continue
+        choices = pkt.get("choices") or []
+        if choices:
+            delta = choices[0].get("delta") or {}
+            emit_chunk(str(delta.get("content") or ""))
+        extracted = _extract_lmstudio_stats(pkt)
+        if extracted:
+            stats = extracted
     elapsed = max(0.05, time.monotonic() - t0)
     full_text = _strip_thinking("".join(parts))
     if stats is None and parts:

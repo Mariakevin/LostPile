@@ -113,7 +113,7 @@ class BluetoothService(GObject.Object):
             self.emit("adapter-changed")
 
     def _coerce_battery(self, value):
-        if value is None:
+        if value is None or isinstance(value, bool):
             return -1
         try:
             return int(value)
@@ -147,13 +147,17 @@ class BluetoothService(GObject.Object):
             ):
                 self._devices[obj_path]["battery"] = -1
                 changed = True
+        adapter_changed = False
         if obj_path in self._adapters and (
             not interfaces or ADAPTER_IFACE in interfaces
         ):
             del self._adapters[obj_path]
             changed = True
+            adapter_changed = True
         if changed:
             self._elect()
+        if adapter_changed:
+            self.emit("adapter-changed")
 
     def _on_objects(self, bus, res):
         if self._stopped:
@@ -333,7 +337,7 @@ class BluetoothService(GObject.Object):
                 },
             )
             if "Alias" in changed:
-                entry["name"] = changed["Alias"]
+                entry["name"] = str(changed["Alias"] or entry["name"]).strip()
             if "Paired" in changed:
                 entry["paired"] = bool(changed["Paired"])
             if "Icon" in changed:

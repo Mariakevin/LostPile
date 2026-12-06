@@ -82,7 +82,7 @@ class CavaService(GObject.Object):
             proc.wait_finish(res)
         except GLib.Error:
             pass
-        if not self._stopping and proc is not None:
+        if not self._stopping and proc is self._proc:
             # died by itself (config error, no audio backend): don't retry
             self.available = False
             self._proc = None

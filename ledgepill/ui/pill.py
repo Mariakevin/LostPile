@@ -71,6 +71,7 @@ class Pill(Gtk.Box):
         self._dnd = bool(cfg.get("do_not_disturb", False))
         self._privacy = (False, False, False, False)
         self._rendering = False
+        self._sig_conns: list[tuple[object, int]] = []
 
         # music side
         self.art = Gtk.Image()
@@ -84,8 +85,15 @@ class Pill(Gtk.Box):
         self.eq.connect("map", lambda *_: self._sync_cava())
         self.eq.connect("unmap", lambda *_: self._sync_cava())
         if self.cava is not None:
-            self.cava.connect("levels", self._on_levels)
-            self.cava.connect("stopped", lambda *_: self.eq.set_external(False))
+            self._sig_conns.append(
+                (self.cava, self.cava.connect("levels", self._on_levels))
+            )
+            self._sig_conns.append(
+                (
+                    self.cava,
+                    self.cava.connect("stopped", lambda *_: self.eq.set_external(False)),
+                )
+            )
 
         # lyric line
         self.lyric = Gtk.Label()
@@ -94,14 +102,22 @@ class Pill(Gtk.Box):
         self.lyric.set_width_chars(22)
         self.lyric.set_max_width_chars(30)
         if self.lyrics is not None:
-            self.lyrics.connect("ready", lambda *_: self._lyric_tick())
+            self._sig_conns.append(
+                (self.lyrics, self.lyrics.connect("ready", lambda *_: self._lyric_tick()))
+            )
 
         if self.weather is not None:
-            self.weather.connect(
-                "changed",
-                lambda *_: (
-                    (self.face == "weather" or self._is_dashboard()) and self.render()
-                ),
+            self._sig_conns.append(
+                (
+                    self.weather,
+                    self.weather.connect(
+                        "changed",
+                        lambda *_: (
+                            (self.face == "weather" or self._is_dashboard())
+                            and self.render()
+                        ),
+                    ),
+                )
             )
 
         # idle side
@@ -200,7 +216,18 @@ class Pill(Gtk.Box):
         self.mascot.connect("map", lambda *_: self._sync_mascot_active())
         self.mascot.connect("unmap", lambda *_: self._sync_mascot_active())
         self.mascot.connect("notify::visible", lambda *_: self._sync_mascot_active())
+        self.connect("destroy", lambda *_: self._on_destroy())
         self.render()
+
+    def _on_destroy(self):
+        self._stop_clock()
+        if self._lyric_timer:
+            GLib.source_remove(self._lyric_timer)
+            self._lyric_timer = 0
+        for svc, hid in self._sig_conns:
+            if hasattr(svc, "disconnect") and hid:
+                svc.disconnect(hid)
+        self._sig_conns.clear()
 
     def _sync_mascot_active(self):
         active = bool(self.mascot.get_mapped() and self.mascot.get_visible())

@@ -93,6 +93,7 @@ class MascotEyes(Gtk.DrawingArea):
         self._gy = 0.0
         self._blink = False
         self._timer = 0
+        self._unblink_timer = 0
         self._idle_timer = 0
         self._mood = "normal"  # "normal" | "sleepy" | "working" | "attention"
         self._awake = False
@@ -211,6 +212,10 @@ class MascotEyes(Gtk.DrawingArea):
             if self._timer:
                 GLib.source_remove(self._timer)
                 self._timer = 0
+            if self._unblink_timer:
+                GLib.source_remove(self._unblink_timer)
+                self._unblink_timer = 0
+            self._blink = False
             self._stop_idle_timer()
             self._stop_wake_timer()
 
@@ -219,10 +224,13 @@ class MascotEyes(Gtk.DrawingArea):
             return True
         self._blink = True
         self.queue_draw()
-        GLib.timeout_add(140, self._unblink)
+        if self._unblink_timer:
+            GLib.source_remove(self._unblink_timer)
+        self._unblink_timer = GLib.timeout_add(140, self._unblink)
         return True
 
     def _unblink(self):
+        self._unblink_timer = 0
         self._blink = False
         if self.get_mapped():
             self.queue_draw()

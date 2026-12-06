@@ -31,13 +31,14 @@ from ledgepill.ui.expanded_lists import (
     _set_chip,
     classify_clipboard_text,
 )
+from ledgepill.ui.expanded_timer import POMODORO, _ExpandedTimerMixin
+from ledgepill.ui.panel_agents import AgentsPanel
 from ledgepill.ui.panels import (
     AiDevPanel,
     CameraMirror,
     ConnectivityPanel,
-    _icon_btn,
+    _clear_children,
     _section_card,
-    _section_title,
 )
 
 __all__ = [
@@ -48,7 +49,6 @@ __all__ = [
     "classify_clipboard_text",
 ]
 
-POMODORO = 25 * 60
 SCREENSHOT_TOOLS = (
     ["spectacle", "-r"],
     ["flameshot", "gui"],
@@ -57,7 +57,7 @@ SCREENSHOT_TOOLS = (
 )
 
 
-class Expanded(_ExpandedListsMixin, Gtk.Box):
+class Expanded(_ExpandedListsMixin, _ExpandedTimerMixin, Gtk.Box):
     def __init__(
         self,
         cfg: dict,
@@ -80,6 +80,7 @@ class Expanded(_ExpandedListsMixin, Gtk.Box):
         lyrics=None,
         todos=None,
         calendar=None,
+        agents=None,
         on_dnd_change=None,
         on_settings=None,
     ):
@@ -104,6 +105,8 @@ class Expanded(_ExpandedListsMixin, Gtk.Box):
         self.lyrics = lyrics
         self.todos = todos
         self.calendar = calendar
+        self.agents = agents
+        self.agents_panel = None
         self.on_timer_change = on_timer_change
         self.on_dnd_change = on_dnd_change
         self.on_settings = on_settings
@@ -122,6 +125,7 @@ class Expanded(_ExpandedListsMixin, Gtk.Box):
         self._power_arm_labels: dict[str, Gtk.Label] = {}
         self._power_disarm_timer = 0
         self.connectivity_panel: ConnectivityPanel | None = None
+        self._sig_conns: list[tuple[object, int]] = []
 
         self._build_header()
         self._build_player()
@@ -379,7 +383,9 @@ class Expanded(_ExpandedListsMixin, Gtk.Box):
         self.hero_lyric_lbl.set_visible(False)
         self.player_box.append(self.hero_lyric_lbl)
         if self.lyrics is not None and hasattr(self.lyrics, "connect"):
-            self.lyrics.connect("ready", lambda *_: self._refresh_hero_lyric())
+            self._sig_conns.append(
+                (self.lyrics, self.lyrics.connect("ready", lambda *_: self._refresh_hero_lyric()))
+            )
         self.hero_card.append(self.player_box)
 
         # idle header shown when nothing plays
@@ -410,7 +416,12 @@ class Expanded(_ExpandedListsMixin, Gtk.Box):
         self.next_event_btn.set_visible(False)
         self.next_event_btn.connect("clicked", self._on_next_event_click)
         if self.calendar is not None and hasattr(self.calendar, "connect"):
-            self.calendar.connect("changed", lambda *_: self._refresh_calendar_next())
+            self._sig_conns.append(
+                (
+                    self.calendar,
+                    self.calendar.connect("changed", lambda *_: self._refresh_calendar_next()),
+                )
+            )
 
         self.idle_box.append(clock_row)
         self.idle_box.append(self.next_event_btn)
@@ -420,8 +431,7 @@ class Expanded(_ExpandedListsMixin, Gtk.Box):
     def _populate_player_menu(self):
         self._pop_gen += 1
         gen = self._pop_gen
-        while (c := self.player_pop_box.get_first_child()) is not None:
-            self.player_pop_box.remove(c)
+        _clear_children(self.player_pop_box)
         if hasattr(self.media, "list_players"):
             players = self.media.list_players()
             if players:
@@ -519,6 +529,37 @@ class Expanded(_ExpandedListsMixin, Gtk.Box):
         btn.set_child(box)
         return btn, ico
 
+    @staticmethod
+    def _make_status_row(
+        icon_name: str,
+        title_text: str,
+        value_text: str | None = None,
+        tooltip: str = "",
+    ) -> tuple[Gtk.Box, Gtk.Image, Gtk.Label, Gtk.Label | None]:
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        badge = Gtk.Box()
+        badge.set_size_request(30, 30)
+        badge.set_halign(Gtk.Align.CENTER)
+        badge.set_valign(Gtk.Align.CENTER)
+        ico = Gtk.Image.new_from_icon_name(icon_name)
+        ico.set_pixel_size(14)
+        if tooltip:
+            ico.set_tooltip_text(tooltip)
+            ico.set_halign(Gtk.Align.CENTER)
+            ico.set_valign(Gtk.Align.CENTER)
+        badge.append(ico)
+        lbl = Gtk.Label(label=title_text, xalign=0, hexpand=True)
+        lbl.add_css_class("tile-sub")
+        row.append(badge)
+        row.append(lbl)
+        val_lbl: Gtk.Label | None = None
+        if value_text is not None:
+            val_lbl = Gtk.Label(label=value_text, xalign=1)
+            val_lbl.add_css_class("slider-pct")
+            val_lbl.set_width_chars(5)
+            row.append(val_lbl)
+        return row, ico, lbl, val_lbl
+
     def _build_bento_controls(self):
         self.bento_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self.bento_row.set_homogeneous(True)
@@ -529,65 +570,32 @@ class Expanded(_ExpandedListsMixin, Gtk.Box):
 
         has_toggles = bool(self.cfg.get("modules", {}).get("toggles", True))
 
-        self.volume_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        volume_badge = Gtk.Box()
-        volume_badge.set_size_request(30, 30)
-        volume_badge.set_halign(Gtk.Align.CENTER)
-        volume_badge.set_valign(Gtk.Align.CENTER)
-        self.volume_icon = Gtk.Image.new_from_icon_name("audio-volume-high-symbolic")
-        self.volume_icon.set_pixel_size(14)
-        volume_badge.append(self.volume_icon)
-        self.volume_status_lbl = Gtk.Label(label="Volume", xalign=0, hexpand=True)
-        self.volume_status_lbl.add_css_class("tile-sub")
-        self.vol_pct_lbl = Gtk.Label(label="—", xalign=1)
-        self.vol_pct_lbl.add_css_class("slider-pct")
-        self.vol_pct_lbl.set_width_chars(5)
-        self.volume_row.append(volume_badge)
-        self.volume_row.append(self.volume_status_lbl)
-        self.volume_row.append(self.vol_pct_lbl)
+        (
+            self.volume_row,
+            self.volume_icon,
+            self.volume_status_lbl,
+            self.vol_pct_lbl,
+        ) = self._make_status_row("audio-volume-high-symbolic", "Volume", "—")
         self.volume_row.set_visible(self.audio is not None)
         self.controls_card.append(self.volume_row)
 
-        self.mic_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        mic_badge = Gtk.Box()
-        mic_badge.set_size_request(30, 30)
-        mic_badge.set_halign(Gtk.Align.CENTER)
-        mic_badge.set_valign(Gtk.Align.CENTER)
-        self.mic_icon = Gtk.Image.new_from_icon_name(
-            "microphone-sensitivity-high-symbolic"
+        self.mic_row, self.mic_icon, self.mic_lbl, _ = self._make_status_row(
+            "microphone-sensitivity-high-symbolic", "Microphone on"
         )
-        self.mic_icon.set_pixel_size(14)
-        mic_badge.append(self.mic_icon)
-        self.mic_lbl = Gtk.Label(label="Microphone on", xalign=0, hexpand=True)
-        self.mic_lbl.add_css_class("tile-sub")
-        self.mic_row.append(mic_badge)
-        self.mic_row.append(self.mic_lbl)
         self.mic_row.set_visible(self.audio is not None)
         self.controls_card.append(self.mic_row)
 
-        self.brightness_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        b_badge = Gtk.Box()
-        b_badge.set_size_request(30, 30)
-        b_badge.set_halign(Gtk.Align.CENTER)
-        b_badge.set_valign(Gtk.Align.CENTER)
-        self.brightness_icon = Gtk.Image.new_from_icon_name(
-            "display-brightness-high-symbolic"
+        (
+            self.brightness_row,
+            self.brightness_icon,
+            self.brightness_status_lbl,
+            self.brightness_pct_lbl,
+        ) = self._make_status_row(
+            "display-brightness-high-symbolic",
+            "Brightness",
+            "0%",
+            tooltip="Display brightness",
         )
-        self.brightness_icon.set_pixel_size(14)
-        self.brightness_icon.set_tooltip_text("Display brightness")
-        self.brightness_icon.set_halign(Gtk.Align.CENTER)
-        self.brightness_icon.set_valign(Gtk.Align.CENTER)
-        b_badge.append(self.brightness_icon)
-        self.brightness_status_lbl = Gtk.Label(
-            label="Brightness", xalign=0, hexpand=True
-        )
-        self.brightness_status_lbl.add_css_class("tile-sub")
-        self.brightness_pct_lbl = Gtk.Label(label="0%", xalign=1)
-        self.brightness_pct_lbl.add_css_class("slider-pct")
-        self.brightness_pct_lbl.set_width_chars(5)
-        self.brightness_row.append(b_badge)
-        self.brightness_row.append(self.brightness_status_lbl)
-        self.brightness_row.append(self.brightness_pct_lbl)
         self.brightness_row.set_visible(
             self.brightness is not None and self.brightness.available
         )
@@ -686,107 +694,22 @@ class Expanded(_ExpandedListsMixin, Gtk.Box):
         if self.weather is None:
             self.weather_tile.set_visible(False)
         else:
-            self.weather.connect("changed", self._on_weather)
-
-        # Focus Timer sleek horizontal Bento bar + presets / Focus checklist popover
-        self.timer_tile = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.timer_tile.add_css_class("tile")
-        self.timer_tile.add_css_class("tile--slim")
-        self.timer_phase = Gtk.Label(label="Focus · 1/4", xalign=0, hexpand=True)
-        self.timer_phase.add_css_class("tile-sub")
-        self.timer_phase.set_ellipsize(Pango.EllipsizeMode.END)
-        phase_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        phase_row.append(self.timer_phase)
-        phase_chev = Gtk.Image.new_from_icon_name("pan-down-symbolic")
-        phase_chev.set_pixel_size(10)
-        phase_row.append(phase_chev)
-
-        self.timer_menu_btn = Gtk.MenuButton()
-        self.timer_menu_btn.add_css_class("timer-phase-btn")
-        self.timer_menu_btn.set_hexpand(True)
-        self.timer_menu_btn.set_child(phase_row)
-        self.timer_menu_btn.set_tooltip_text("Timer presets & Focus checklist")
-        self.timer_popover = Gtk.Popover()
-        pop_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        pop_box.set_size_request(250, -1)
-        preset_hdr = _section_title("Timer presets")
-        preset_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        preset_row.set_homogeneous(True)
-        for p_lbl, p_min, p_focus in (
-            ("15m", 15, True),
-            ("25m", 25, True),
-            ("45m", 45, True),
-            ("5m", 5, False),
-            ("15m ✦", 15, False),
-        ):
-            pb = Gtk.Button(label=p_lbl)
-            pb.add_css_class("panel-row-btn")
-            pb.connect(
-                "clicked",
-                lambda _b, m=p_min, f=p_focus: self._start_preset_timer(m, f),
+            self._sig_conns.append(
+                (self.weather, self.weather.connect("changed", self._on_weather))
             )
-            preset_row.append(pb)
-        pop_box.append(preset_hdr)
-        pop_box.append(preset_row)
-
-        if self.todos is not None and self.cfg.get("modules", {}).get("todos", True):
-            t_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            t_lbl = _section_title("Focus checklist")
-            t_lbl.set_hexpand(True)
-            t_clr = Gtk.Button(label="Clear done")
-            t_clr.add_css_class("list-clear-btn")
-            t_clr.connect("clicked", lambda *_: self.todos.clear_done())
-            t_hdr.append(t_lbl)
-            t_hdr.append(t_clr)
-            self.todo_entry = Gtk.Entry(placeholder_text="Add focus task…")
-            self.todo_entry.add_css_class("ai-entry")
-            self.todo_entry.connect("activate", self._on_add_todo)
-            self.todo_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            self.todo_empty = Gtk.Label(label="No focus tasks yet", xalign=0)
-            self.todo_empty.add_css_class("empty-hint")
-            pop_box.append(t_hdr)
-            pop_box.append(self.todo_entry)
-            pop_box.append(self.todo_box)
-            pop_box.append(self.todo_empty)
-            self.todos.connect("changed", lambda *_: self._refresh_todos())
-
-        self.timer_popover.set_child(pop_box)
-        self.timer_menu_btn.set_popover(self.timer_popover)
-
-        self.timer_label = Gtk.Label(label="25:00", xalign=1)
-        self.timer_label.add_css_class("timer-readout")
-        self.timer_toggle = Gtk.Button()
-        self.timer_toggle.add_css_class("tile-btn")
-        self.timer_toggle.set_icon_name("media-playback-start-symbolic")
-        self.timer_toggle.connect("clicked", self._on_timer_toggle)
-        timer_reset = Gtk.Button()
-        timer_reset.add_css_class("tile-btn")
-        timer_reset.set_icon_name("view-refresh-symbolic")
-        timer_reset.connect("clicked", self._on_timer_reset)
-        self.timer_tile.append(self.timer_menu_btn)
-        self.timer_tile.append(self.timer_label)
-        self.timer_tile.append(self.timer_toggle)
-        self.timer_tile.append(timer_reset)
 
         self.right_bento.append(self.weather_tile)
-        self.right_bento.append(self.timer_tile)
+        self.right_bento.append(self._build_timer_tile())
 
         self.bento_row.append(self.controls_card)
         self.bento_row.append(self.right_bento)
         self.append(self.bento_row)
 
-        # timer state
-        self.timer_left = POMODORO
-        self.timer_running = False
-        self.timer_is_focus = True
-        self.focus_rounds = 0
-        self._timer_src = 0
-
     def _sync_controls_card_visibility(self):
         if hasattr(self, "controls_card"):
             any_ctrl = any(
                 getattr(self, a, None) is not None and getattr(self, a).get_visible()
-                for a in ("volume_row", "brightness_row", "toggles_row")
+                for a in ("volume_row", "mic_row", "brightness_row", "toggles_row")
             )
             self.controls_card.set_visible(any_ctrl)
 
@@ -877,6 +800,10 @@ class Expanded(_ExpandedListsMixin, Gtk.Box):
         self.dock_box.set_visible(self.dock_row.get_first_child() is not None)
         self.content_box.append(self.dock_box)
 
+        if self.agents is not None:
+            self.agents_panel = AgentsPanel(self.agents, on_settings=self.on_settings)
+            self.content_box.append(self.agents_panel)
+
         self._build_notifications(self.content_box)
         self._build_feeds(self.content_box)
 
@@ -939,8 +866,9 @@ class Expanded(_ExpandedListsMixin, Gtk.Box):
         key = (which or "").strip().lower()
         if key == "ai" and self.ai_panel is not None:
             self.ai_panel.set_open(True)
-            if hasattr(self.ai_panel, "entry"):
-                GLib.idle_add(lambda: (self.ai_panel.entry.grab_focus(), False)[1])
+            entry = getattr(self.ai_panel, "ai_entry", None)
+            if entry is not None:
+                GLib.idle_add(lambda: (entry.grab_focus(), False)[1])
         elif key == "clipboard" and self.clipboard is not None:
             self._set_clipboard_open(True)
 
@@ -954,6 +882,7 @@ class Expanded(_ExpandedListsMixin, Gtk.Box):
             for attr in (
                 "connectivity_panel",
                 "dock_box",
+                "agents_panel",
                 "notif_group",
                 "feed_group",
             )
@@ -970,7 +899,9 @@ class Expanded(_ExpandedListsMixin, Gtk.Box):
         self.sys_label.set_max_width_chars(52)
         self.sys_label.set_visible(self.system is not None)
         if self.system is not None:
-            self.system.connect("changed", self._on_system)
+            self._sig_conns.append(
+                (self.system, self.system.connect("changed", self._on_system))
+            )
 
         footer.append(self.sys_label)
         self.append(footer)
@@ -1029,13 +960,6 @@ class Expanded(_ExpandedListsMixin, Gtk.Box):
         suffix = " ⚡" if self.power.charging else ""
         self.batt_label.set_label(f"{self.power.percentage:.0f}%{suffix}")
         health = getattr(self.power, "health_pct", -1)
-        if hasattr(self, "batt_sub"):
-            if self.power.charging:
-                self.batt_sub.set_label("Charging")
-            elif health >= 0:
-                self.batt_sub.set_label(f"{health:.0f}% health")
-            else:
-                self.batt_sub.set_label("Battery")
         tips = []
         if self.power.charging:
             tips.append("Charging")
@@ -1266,6 +1190,10 @@ class Expanded(_ExpandedListsMixin, Gtk.Box):
 
     def _on_destroy(self):
         self._on_unmap()
+        for svc, hid in self._sig_conns:
+            if hasattr(svc, "disconnect") and hid:
+                svc.disconnect(hid)
+        self._sig_conns.clear()
         if self._clip_feedback_timer:
             GLib.source_remove(self._clip_feedback_timer)
             self._clip_feedback_timer = 0
@@ -1295,6 +1223,8 @@ class Expanded(_ExpandedListsMixin, Gtk.Box):
         return True
 
     def _on_position(self, pos_us: int):
+        if self.media.active is None:
+            return
         self._position_us = pos_us
         if not self._seek_dragging:
             self.seek.set_value(pos_us)
@@ -1322,180 +1252,12 @@ class Expanded(_ExpandedListsMixin, Gtk.Box):
         self._seek_dragging = False
         self.media.seek_to(int(self.seek.get_value()))
 
-    # -- pomodoro ----------------------------------------------------------
-
-    def _on_timer_toggle(self, *_):
-        self.timer_running = not self.timer_running
-        if self.timer_running and not self._timer_src:
-            self._timer_src = GLib.timeout_add_seconds(1, self._timer_tick)
-        if self.cfg.get("focus_auto_dnd", False):
-            dnd = self.timer_running and self.timer_is_focus
-            self.set_dnd_state(dnd)
-            if self.notifier is not None:
-                self.notifier.set_dnd(dnd)
-            if self.on_dnd_change:
-                self.on_dnd_change(dnd)
-        self._sync_timer_ui()
-
-    def _on_timer_reset(self, *_):
-        self.timer_running = False
-        self.timer_left = POMODORO
-        self.timer_is_focus = True
-        self.focus_rounds = 0
-        if self._timer_src:
-            GLib.source_remove(self._timer_src)
-            self._timer_src = 0
-        self._sync_timer_ui()
-
-    def control_timer(self, action: str, minutes=None) -> dict:
-        """Control the focus timer from keyboard/AI commands."""
-        if action == "start":
-            if not self.timer_running:
-                self._on_timer_toggle()
-            return {"ok": True, "running": True, "seconds": self.timer_left}
-        if action == "pause":
-            if self.timer_running:
-                self._on_timer_toggle()
-            return {"ok": True, "running": False, "seconds": self.timer_left}
-        if action == "reset":
-            self._on_timer_reset()
-            return {"ok": True, "running": False, "seconds": self.timer_left}
-        if action == "set_minutes":
-            if isinstance(minutes, bool) or not isinstance(minutes, (int, float)):
-                return {"ok": False, "error": "minutes must be a number"}
-            mins = max(1, min(180, int(minutes)))
-            self.timer_is_focus = True
-            self.timer_left = mins * 60
-            if not self.timer_running:
-                self._on_timer_toggle()
-            else:
-                self._sync_timer_ui()
-            return {"ok": True, "running": True, "minutes": mins}
-        return {"ok": False, "error": f"Unknown timer action '{action}'"}
-
     def set_caffeine(self, enabled: bool) -> dict:
         """Toggle screen sleep inhibition in sync with the Quick Toggles chip."""
         if not hasattr(self, "tg_caffeine"):
             return {"ok": False, "error": "Caffeine toggle unavailable"}
         self.tg_caffeine.set_active(bool(enabled))
         return {"ok": True, "caffeine": bool(self.tg_caffeine.get_active())}
-
-    def _timer_tick(self):
-        if not self.timer_running:
-            self._timer_src = 0
-            return False
-        self.timer_left -= 1
-        if self.timer_left <= 0:
-            self.timer_left = 0
-            completed_focus = self.timer_is_focus
-            if self.cfg.get("pomodoro_auto_cycle", False):
-                if completed_focus:
-                    self.focus_rounds += 1
-                    self.timer_is_focus = False
-                    self.timer_left = 15 * 60 if self.focus_rounds % 4 == 0 else 5 * 60
-                else:
-                    self.timer_is_focus = True
-                    self.timer_left = POMODORO
-                self.timer_running = True
-                if self.cfg.get("focus_auto_dnd", False):
-                    if self.notifier is not None:
-                        self.notifier.set_dnd(self.timer_is_focus)
-                    self.set_dnd_state(self.timer_is_focus)
-                    if self.on_dnd_change:
-                        self.on_dnd_change(self.timer_is_focus)
-                self._notify_done(completed_focus)
-                self._sync_timer_ui()
-                return True
-            self.timer_running = False
-            self._timer_src = 0
-            self._notify_done(completed_focus)
-            self._sync_timer_ui()
-            return False
-        self._sync_timer_ui()
-        return True
-
-    def _sync_timer_ui(self):
-        m, s = divmod(self.timer_left, 60)
-        text = f"{m:02d}:{s:02d}"
-        self.timer_label.set_label(text)
-        if self.timer_is_focus:
-            base = f"Focus · {self.focus_rounds % 4 + 1}/4"
-            active = self.todos.active_task() if self.todos is not None else ""
-            if active:
-                self.timer_phase.set_label(f"Focus · {active}")
-                self.timer_tile.set_tooltip_text(f"{base} — {active}")
-            else:
-                self.timer_phase.set_label(base)
-                self.timer_tile.set_tooltip_text("")
-        elif self.focus_rounds and self.focus_rounds % 4 == 0:
-            self.timer_phase.set_label("Long break")
-        else:
-            self.timer_phase.set_label("Short break")
-        self.timer_toggle.set_icon_name(
-            "media-playback-pause-symbolic"
-            if self.timer_running
-            else "media-playback-start-symbolic"
-        )
-        if self.timer_running:
-            self.timer_tile.add_css_class("tile--timer-running")
-        else:
-            self.timer_tile.remove_css_class("tile--timer-running")
-        if self.on_timer_change:
-            self.on_timer_change(text if self.timer_running else None)
-
-    def _start_preset_timer(self, minutes: int, is_focus: bool):
-        self.timer_is_focus = bool(is_focus)
-        self.timer_left = max(60, int(minutes) * 60)
-        if hasattr(self, "timer_popover"):
-            self.timer_popover.popdown()
-        if not self.timer_running:
-            self._on_timer_toggle()
-        else:
-            self._sync_timer_ui()
-
-    def _on_add_todo(self, entry: Gtk.Entry):
-        txt = entry.get_text().strip()
-        if txt and self.todos is not None and self.todos.add(txt):
-            entry.set_text("")
-
-    def _refresh_todos(self):
-        if self.todos is None or not hasattr(self, "todo_box"):
-            return
-        while (c := self.todo_box.get_first_child()) is not None:
-            self.todo_box.remove(c)
-        items = list(self.todos.items)
-        self.todo_empty.set_visible(not items)
-        for idx, item in enumerate(items[:8]):
-            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-            chk = Gtk.CheckButton()
-            chk.set_active(bool(item.get("done")))
-            chk.connect(
-                "toggled", lambda _c, i=idx: self.todos and self.todos.toggle(i)
-            )
-            lbl = Gtk.Label(label=item.get("text", ""), xalign=0, hexpand=True)
-            lbl.add_css_class("tile-sub" if item.get("done") else "list-title")
-            lbl.set_ellipsize(Pango.EllipsizeMode.END)
-            lbl.set_max_width_chars(24)
-            rm = _icon_btn("window-close-symbolic", "Remove task")
-            rm.connect("clicked", lambda _b, i=idx: self.todos and self.todos.remove(i))
-            row.append(chk)
-            row.append(lbl)
-            row.append(rm)
-            self.todo_box.append(row)
-        self._sync_timer_ui()
-
-    def _notify_done(self, completed_focus: bool):
-        app = Gio.Application.get_default()
-        if app:
-            note = Gio.Notification.new(
-                "Focus round complete" if completed_focus else "Break complete"
-            )
-            note.set_body(
-                "25 minutes are up — take a break."
-                if completed_focus
-                else "Break time is over — start a focus round."
-            )
-            app.send_notification("pomodoro", note)
 
     def _refresh_big_clock(self):
         fmt = "%H:%M" if self.cfg.get("clock_24h", True) else "%I:%M %p"
@@ -1512,16 +1274,19 @@ class Expanded(_ExpandedListsMixin, Gtk.Box):
         )
         self.next_event_btn.set_visible(bool(text))
         if text:
-            self.next_event_lbl.set_label(text)
             ev = (
                 self.calendar.next_event()
                 if hasattr(self.calendar, "next_event")
                 else None
             )
+            join = (ev or {}).get("join_url") or ""
+            self.next_event_lbl.set_label(f"Join · {text}" if join else text)
             tip = []
             if ev and ev.get("location"):
                 tip.append(ev["location"])
-            if ev and ev.get("url"):
+            if join:
+                tip.append(f"Click to join · {join}")
+            elif ev and ev.get("url"):
                 tip.append(ev["url"])
             self.next_event_btn.set_tooltip_text("\n".join(tip) if tip else text)
 
@@ -1529,7 +1294,7 @@ class Expanded(_ExpandedListsMixin, Gtk.Box):
         if self.calendar is None or not hasattr(self.calendar, "next_event"):
             return
         ev = self.calendar.next_event()
-        url = ev.get("url", "") if ev else ""
+        url = (ev.get("join_url") or ev.get("url", "")) if ev else ""
         if url.startswith(("https://", "http://")):
             try:
                 Gio.AppInfo.launch_default_for_uri(url, None)

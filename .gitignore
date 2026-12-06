@@ -6,20 +6,3 @@ build/
 dist/
 .venv/
 venv/
-
-# --- Windows (WPF) ---
-windows/bin/
-windows/obj/
-*.user
-
-# --- Android ---
-android/.gradle/
-android/build/
-android/app/build/
-android/local.properties
-*.apk
-.idea/
-*.iml
-
-# --- Misc ---
-.DS_Store

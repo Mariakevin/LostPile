@@ -98,6 +98,11 @@ class LyricsService(GObject.Object):
 
         def done():
             with self._cache_lock:
+                while len(self._cache) >= 200:
+                    if key in self._cache:
+                        self._cache.pop(key)
+                    else:
+                        self._cache.pop(next(iter(self._cache)))
                 self._cache[key] = (times, lines)
             if not self._stopped and key == self._key:
                 self.times, self.lines = times, lines

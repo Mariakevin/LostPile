@@ -182,26 +182,24 @@ class AudioService(GObject.Object):
 
     def stop(self):
         self._stopping = True
-        if self._pending_timer:
-            GLib.source_remove(self._pending_timer)
-            self._pending_timer = 0
-        if self._dev_timer:
-            GLib.source_remove(self._dev_timer)
-            self._dev_timer = 0
-        if self._mic_timer:
-            GLib.source_remove(self._mic_timer)
-            self._mic_timer = 0
-        if self._mic_poll_timer:
-            GLib.source_remove(self._mic_poll_timer)
-            self._mic_poll_timer = 0
-        if self._reconnect_timer:
-            GLib.source_remove(self._reconnect_timer)
-            self._reconnect_timer = 0
+        for attr in (
+            "_pending_timer",
+            "_dev_timer",
+            "_mic_timer",
+            "_mic_poll_timer",
+            "_reconnect_timer",
+        ):
+            src = getattr(self, attr, 0)
+            if src:
+                GLib.source_remove(src)
+                setattr(self, attr, 0)
         if self._proc is not None:
             self._proc.force_exit()
             self._proc = None
         self._stream = None
+        self._seq += 1
         self._mic_seq += 1
+        self._dev_seq += 1
 
     def _read_next(self):
         if self._stream is None:
@@ -249,7 +247,8 @@ class AudioService(GObject.Object):
 
     def _query_once(self):
         self._pending_timer = 0
-        self._query()
+        if not self._stopping:
+            self._query()
         return False
 
     def _query_mic_once(self):
@@ -280,7 +279,7 @@ class AudioService(GObject.Object):
         )
 
     def _on_volume_out(self, proc, res, seq: int):
-        if seq != self._seq:
+        if self._stopping or seq != self._seq:
             return
         try:
             _ok, out, _err = proc.communicate_utf8_finish(res)
@@ -302,7 +301,7 @@ class AudioService(GObject.Object):
         )
 
     def _on_mute_out(self, proc, res, percent: int, seq: int):
-        if seq != self._seq:
+        if self._stopping or seq != self._seq:
             return
         try:
             _ok, out, _err = proc.communicate_utf8_finish(res)
@@ -387,7 +386,7 @@ class AudioService(GObject.Object):
         )
 
     def _on_source_outputs(self, proc, res, seq: int):
-        if seq != self._seq:
+        if self._stopping or seq != self._seq:
             return
         try:
             _ok, out, _err = proc.communicate_utf8_finish(res)
@@ -417,7 +416,7 @@ class AudioService(GObject.Object):
         )
 
     def _on_default_sink(self, proc, res, seq: int):
-        if seq != self._dev_seq:
+        if self._stopping or seq != self._dev_seq:
             return
         try:
             _ok, out, _err = proc.communicate_utf8_finish(res)
@@ -436,7 +435,7 @@ class AudioService(GObject.Object):
         )
 
     def _on_sinks_text(self, proc, res, seq: int):
-        if seq != self._dev_seq:
+        if self._stopping or seq != self._dev_seq:
             return
         sinks: list[dict] = []
         try:
@@ -503,7 +502,7 @@ class AudioService(GObject.Object):
         )
 
     def _on_sink_inputs_text(self, proc, res, seq: int):
-        if seq != self._dev_seq:
+        if self._stopping or seq != self._dev_seq:
             return
         inputs: list[dict] = []
         try:
@@ -616,18 +615,6 @@ class AudioService(GObject.Object):
             logging.getLogger(__name__).warning("Could not set microphone mute")
             return
         self._query_mic()
-
-    def set_default_sink(self, sink_name: str):
-        if not sink_name:
-            return
-        try:
-            proc = Gio.Subprocess.new(
-                ["pactl", "set-default-sink", sink_name],
-                Gio.SubprocessFlags.NONE,
-            )
-            proc.wait_async(None, lambda *_: self.refresh_devices())
-        except GLib.Error:
-            pass
 
     def set_app_volume(self, input_id: int, percent: int):
         val = max(0, min(150, int(percent)))

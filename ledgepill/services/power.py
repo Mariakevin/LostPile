@@ -183,20 +183,30 @@ class PowerService(GObject.Object):
             return
         if path == DEVICE:
             self._apply(changed, initial=False)
-        elif "Percentage" in changed:
+        elif "Percentage" in changed and changed["Percentage"] is not None:
+            try:
+                pct = round(float(changed["Percentage"]))
+            except (TypeError, ValueError):
+                return
             for item in self.extra_batteries:
                 if item["path"] == path:
-                    item["percent"] = round(float(changed["Percentage"]))
+                    item["percent"] = pct
                     self.emit("changed")
                     break
 
     def _apply(self, props: dict, initial: bool):
         old_pct = self.percentage
         old_state = self.state
-        if "Percentage" in props:
-            self.percentage = float(props["Percentage"])
-        if "State" in props:
-            self.state = int(props["State"])
+        if "Percentage" in props and props["Percentage"] is not None:
+            try:
+                self.percentage = float(props["Percentage"])
+            except (TypeError, ValueError):
+                pass
+        if "State" in props and props["State"] is not None:
+            try:
+                self.state = int(props["State"])
+            except (TypeError, ValueError):
+                pass
         if not initial and old_state != self.state:
             if self.state == CHARGING:
                 self._alerted_level = ""

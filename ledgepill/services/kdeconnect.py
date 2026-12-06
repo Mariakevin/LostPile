@@ -75,7 +75,7 @@ class KdeConnectService(GObject.Object):
         self._subs.clear()
 
     def _coerce_battery(self, value):
-        if value is None:
+        if value is None or isinstance(value, bool):
             return -1
         try:
             return int(value)

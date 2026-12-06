@@ -284,6 +284,22 @@ class ConfigTest(unittest.TestCase):
             config.CONFIG_PATH = old_path
             os.unlink(temp_path)
 
+    def test_cleared_shortcut_stays_empty_across_save_and_load(self):
+        with tempfile.NamedTemporaryFile("w", delete=False) as f:
+            temp_path = f.name
+        try:
+            old_path = config.CONFIG_PATH
+            config.CONFIG_PATH = temp_path
+            cfg = config._normalize({})
+            cfg["shortcuts"]["lock"] = ""
+            config.save(cfg)
+            reloaded = config.load()
+            self.assertEqual(reloaded["shortcuts"]["lock"], "")
+            self.assertEqual(reloaded["shortcuts"]["toggle"], "Super+I")
+        finally:
+            config.CONFIG_PATH = old_path
+            os.unlink(temp_path)
+
 
 if __name__ == "__main__":
     unittest.main()

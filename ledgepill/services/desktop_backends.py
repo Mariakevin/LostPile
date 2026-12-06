@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 
@@ -176,6 +177,22 @@ _WINDOWS_DBUS_IFACE = "it.zorn.LedgePill.Windows"
 _KWIN_WINDOWS_SCRIPT = "ledgepill-windows"
 
 
+def detect_wm_backend() -> str:
+    """Detect the active Linux window manager / Wayland compositor backend."""
+    if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and shutil.which("hyprctl"):
+        return "hyprland"
+    if os.environ.get("SWAYSOCK") and shutil.which("swaymsg"):
+        return "sway"
+    if (
+        os.environ.get("KDE_FULL_SESSION")
+        or "kde" in os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
+    ):
+        return "kde"
+    if os.environ.get("DISPLAY") and shutil.which("wmctrl"):
+        return "x11"
+    return "none"
+
+
 def _spawn(cmd: list[str]) -> bool:
     try:
         Gio.Subprocess.new(cmd, Gio.SubprocessFlags.NONE)
@@ -218,7 +235,7 @@ def _coding_agent_for_process(pid: str, comm: str) -> str:
             if marker in path:
                 return _AGENT_PROCS[alias]
         name = os.path.basename(path.rstrip("/"))
-        for suffix in (".js", ".cjs", ".mjs", ".py", ".exe"):
+        for suffix in (".js", ".cjs", ".mjs", ".py"):
             name = name.removesuffix(suffix)
         name = _AGENT_ARG_ALIASES.get(
             name.removesuffix("-bin"), name.removesuffix("-bin")
@@ -451,6 +468,8 @@ class _KdeScriptBridge:
         self._gen = 0
 
     def start(self, bus: Gio.DBusConnection) -> bool:
+        if self._reg_id or self._active:
+            self.stop()
         self._bus = bus
         unique = bus.get_unique_name()
         if not unique:

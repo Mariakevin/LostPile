@@ -163,9 +163,6 @@ class Peek(Gtk.Box):
     def show_keyboard_layout(self, layout: str):
         self._set("input-keyboard-symbolic", "Keyboard layout", layout)
 
-    def show_activity(self, title: str, subtitle: str = ""):
-        self._set("applications-engineering-symbolic", title, subtitle)
-
     def show_calendar_alert(self, summary: str, minutes: int, location: str = ""):
         sub = "Starting now" if minutes <= 0 else f"In {minutes} min"
         if location:
@@ -182,6 +179,14 @@ class Peek(Gtk.Box):
             return
         mood = "peek--privacy" if state in ("attention", "error") else ""
         self._set("utilities-terminal-symbolic", labels[state], mood=mood)
+
+    def show_agent_approval(self, agent: str, tool: str, project: str = ""):
+        self._set(
+            "utilities-terminal-symbolic",
+            f"{agent or 'Agent'}: allow {tool or 'tool'}?",
+            project or "Open the island to allow or deny",
+            mood="peek--privacy",
+        )
 
     def show_bluetooth(self, device: str, connected: bool):
         icon = bluetooth_icon(self)

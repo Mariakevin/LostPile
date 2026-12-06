@@ -83,6 +83,7 @@ if command -v udevadm >/dev/null 2>&1 && [ -S /run/udev/control ]; then
 else
   say "udev is not running; reboot after installing to apply the microphone LED rule"
 fi
+mkdir -p /usr/lib/systemd/user
 sed "s|/usr/bin/ledge-pill|$PREFIX/bin/ledge-pill|" \
   "$SRC/data/ledge-pill.service" > /usr/lib/systemd/user/ledge-pill.service
 

@@ -103,11 +103,11 @@ DEFAULTS = {
         "privacy": True,
         "desktop": True,
         "kdeconnect": True,
-        "launcher": True,
         "assistant": True,
         "todos": True,
         "calendar": True,
         "camera_mirror": True,
+        "coding_agents": True,
     },
     # weather location ("" = auto by IP); any wttr.in place name works
     "weather_city": "",
@@ -120,17 +120,23 @@ DEFAULTS = {
     "focus_auto_dnd": False,
     "notification_blocklist": [],
     "notification_rules": [],
-    "favorite_apps": [],
     "webhook_port": 17334,
     "ai_provider": "ollama",
     "ai_model": "",
     "ai_api_key": "",
     "ai_system_control": False,
+    # bind these through the XDG GlobalShortcuts portal (KDE, GNOME 48+)
+    "shortcuts_enabled": True,
     "shortcuts": {
         "toggle": "Super+I",
         "dnd": "Super+Shift+D",
         "lock": "Super+Shift+L",
     },
+    # coding-agent sessions pushed to the loopback webhook
+    "agent_approvals": False,
+    "agent_show_commands": False,
+    "agent_auto_expand": True,
+    "agent_approval_timeout": 120,
     # accent color used for progress bars and highlights
     "accent": "#ff9f0a",
 }
@@ -302,7 +308,6 @@ def _normalize(cfg: dict) -> dict:
     out["notification_rules"] = _str_list(
         cfg.get("notification_rules"), limit=100, max_len=200
     )
-    out["favorite_apps"] = _str_list(cfg.get("favorite_apps"), limit=24, max_len=128)
     out["webhook_port"] = _clamp_int(
         cfg.get("webhook_port"), DEFAULTS["webhook_port"], 1024, 65535
     )
@@ -314,10 +319,20 @@ def _normalize(cfg: dict) -> dict:
     ai_key = cfg.get("ai_api_key", "")
     out["ai_api_key"] = ai_key.strip()[:256] if isinstance(ai_key, str) else ""
     out["ai_system_control"] = _as_bool(cfg.get("ai_system_control"), False)
+    out["shortcuts_enabled"] = _as_bool(cfg.get("shortcuts_enabled"), True)
+    out["agent_approvals"] = _as_bool(cfg.get("agent_approvals"), False)
+    out["agent_show_commands"] = _as_bool(cfg.get("agent_show_commands"), False)
+    out["agent_auto_expand"] = _as_bool(cfg.get("agent_auto_expand"), True)
+    out["agent_approval_timeout"] = _clamp_int(
+        cfg.get("agent_approval_timeout"),
+        DEFAULTS["agent_approval_timeout"],
+        10,
+        600,
+    )
     raw_sc = cfg.get("shortcuts")
     if isinstance(raw_sc, dict):
         for k in out["shortcuts"]:
-            if isinstance(raw_sc.get(k), str) and raw_sc[k].strip():
+            if isinstance(raw_sc.get(k), str):
                 out["shortcuts"][k] = raw_sc[k].strip()[:64]
 
     accent = cfg.get("accent", "#ff9f0a")
@@ -369,12 +384,12 @@ def load() -> dict:
 
 def write_default() -> str:
     """Write a default config if none exists; returns the path."""
-    os.makedirs(CONFIG_DIR, exist_ok=True)
+    os.makedirs(CONFIG_DIR, mode=0o700, exist_ok=True)
     if not os.path.exists(CONFIG_PATH):
         tmp = f"{CONFIG_PATH}.tmp"
-        with open(tmp, "w") as f:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(DEFAULTS, f, indent=2)
-        os.chmod(tmp, 0o600)
         os.replace(tmp, CONFIG_PATH)
     return CONFIG_PATH
 
@@ -386,9 +401,9 @@ def save(cfg: dict) -> None:
         else copy.deepcopy(DEFAULTS)
     )
     parent = os.path.dirname(CONFIG_PATH) or CONFIG_DIR
-    os.makedirs(parent, exist_ok=True)
+    os.makedirs(parent, mode=0o700, exist_ok=True)
     tmp = f"{CONFIG_PATH}.tmp"
-    with open(tmp, "w") as f:
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(normalized, f, indent=2)
-    os.chmod(tmp, 0o600)
     os.replace(tmp, CONFIG_PATH)

@@ -20,6 +20,59 @@ MAX_BODY_BYTES = 4096
 MAX_TITLE_CHARS = 160
 MAX_BODY_CHARS = 1200
 MAX_APP_CHARS = 80
+MAX_SESSION_CHARS = 120
+MAX_TOOL_CHARS = 80
+MAX_COMMAND_CHARS = 1000
+AGENT_STATES = ("idle", "active", "working", "attention", "done", "error")
+APPROVAL_TTL_SEC = (10, 600)
+
+
+def clean_agent_event(data: dict) -> dict | None:
+    """Validate an /agent body; returns None when it is malformed."""
+    agent = data.get("agent", "Agent")
+    state = data.get("state", "active")
+    message = data.get("message", "")
+    if (
+        not isinstance(agent, str)
+        or not isinstance(state, str)
+        or not isinstance(message, str)
+    ):
+        return None
+    clean_state = state.strip().lower()
+    if clean_state not in AGENT_STATES:
+        return None
+    return {
+        "agent": agent.strip()[:MAX_APP_CHARS] or "Agent",
+        "state": clean_state,
+        "message": message.strip()[:MAX_BODY_CHARS],
+        "session": _opt_str(data.get("session"), MAX_SESSION_CHARS),
+        "project": _opt_str(data.get("project"), MAX_APP_CHARS),
+        "tool": _opt_str(data.get("tool"), MAX_TOOL_CHARS),
+    }
+
+
+def clean_approval(data: dict) -> dict | None:
+    """Validate an /agent/approval body; returns None when it is malformed."""
+    fields = {}
+    for key, limit in (
+        ("session", MAX_SESSION_CHARS),
+        ("agent", MAX_APP_CHARS),
+        ("project", MAX_APP_CHARS),
+        ("tool", MAX_TOOL_CHARS),
+        ("detail", MAX_BODY_CHARS),
+        ("command", MAX_COMMAND_CHARS),
+    ):
+        raw = data.get(key, "")
+        if not isinstance(raw, str):
+            return None
+        fields[key] = raw.strip()[:limit]
+    if not fields["tool"] and not fields["detail"]:
+        return None
+    return fields
+
+
+def _opt_str(val, limit: int) -> str:
+    return val.strip()[:limit] if isinstance(val, str) else ""
 
 
 def _default_token_path() -> str:
@@ -43,10 +96,20 @@ class WebhookService:
         port: int = DEFAULT_PORT,
         token_path: str | None = None,
         on_agent_event: Callable[[str, str, str], None] | None = None,
+        on_agent_session: Callable[[dict], None] | None = None,
+        on_approval: Callable[[dict], str | None] | None = None,
     ):
         self.on_message = on_message
         self.on_agent_event = on_agent_event
-        self.port = max(1024, min(65535, int(port)))
+        self.on_agent_session = on_agent_session
+        self.on_approval = on_approval
+        if isinstance(port, bool):
+            self.port = DEFAULT_PORT
+        else:
+            try:
+                self.port = max(1024, min(65535, int(port)))
+            except (TypeError, ValueError):
+                self.port = DEFAULT_PORT
         self.token_path = token_path or _default_token_path()
         self.token = ""
         self._server: _LoopbackServer | None = None
@@ -108,27 +171,32 @@ class WebhookService:
         class Handler(http.server.BaseHTTPRequestHandler):
             server_version = "LedgePillWebhook/1"
             sys_version = ""
+            timeout = 5.0
 
             def log_message(self, fmt, *args):
                 logging.getLogger(__name__).debug("Webhook request: " + fmt, *args)
 
+            def _respond_json(self, status: int, payload: dict):
+                body = json.dumps(payload).encode("utf-8")
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.end_headers()
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+
             def _respond(self, status: int, message: str):
-                payload = json.dumps({"ok": status < 400, "message": message}).encode(
-                    "utf-8"
-                )
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(payload)))
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.end_headers()
-                self.wfile.write(payload)
+                self._respond_json(status, {"ok": status < 400, "message": message})
 
             def do_POST(self):
                 if self.client_address[0] not in ("127.0.0.1", "::1"):
                     self._respond(403, "loopback clients only")
                     return
-                if self.path not in ("/notify", "/agent"):
+                if self.path not in ("/notify", "/agent", "/agent/approval"):
                     self._respond(404, "unknown endpoint")
                     return
                 auth = self.headers.get("Authorization", "")
@@ -155,7 +223,12 @@ class WebhookService:
                     self._respond(413, "request body must be between 1 and 4096 bytes")
                     return
                 try:
-                    data = json.loads(self.rfile.read(length).decode("utf-8"))
+                    raw_body = self.rfile.read(length)
+                except (OSError, TimeoutError):
+                    self._respond(408, "request timed out")
+                    return
+                try:
+                    data = json.loads(raw_body.decode("utf-8"))
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     self._respond(400, "invalid JSON")
                     return
@@ -165,33 +238,40 @@ class WebhookService:
                 if service._stopped:
                     self._respond(503, "LedgePill is stopping")
                     return
-                if self.path == "/agent":
-                    agent = data.get("agent", "Agent")
-                    state = data.get("state", "active")
-                    message = data.get("message", "")
-                    if (
-                        not isinstance(agent, str)
-                        or not isinstance(state, str)
-                        or not isinstance(message, str)
-                    ):
-                        self._respond(400, "agent, state, and message must be strings")
+                if self.path == "/agent/approval":
+                    request = clean_approval(data)
+                    if request is None:
+                        self._respond(400, "invalid approval request")
                         return
-                    clean_state = state.strip().lower()
-                    if clean_state not in (
-                        "idle",
-                        "active",
-                        "working",
-                        "attention",
-                        "done",
-                        "error",
-                    ):
-                        self._respond(400, "invalid agent state")
+                    approver = service.on_approval
+                    if approver is None:
+                        self._respond(403, "agent approvals are disabled")
                         return
-                    clean_agent = agent.strip()[:MAX_APP_CHARS] or "Agent"
-                    clean_msg = message.strip()[:MAX_BODY_CHARS]
-                    GLib.idle_add(
-                        service._deliver_agent, clean_agent, clean_state, clean_msg
+                    try:
+                        self.connection.settimeout(None)
+                    except OSError:
+                        pass
+                    try:
+                        decision = approver(request)
+                    except Exception:  # noqa: BLE001 - never kill the request thread
+                        logging.getLogger(__name__).exception(
+                            "Approval request failed"
+                        )
+                        self._respond(500, "approval request failed")
+                        return
+                    if decision is None:
+                        self._respond(403, "agent approvals are disabled")
+                        return
+                    self._respond_json(
+                        202, {"ok": True, "decision": str(decision)}
                     )
+                    return
+                if self.path == "/agent":
+                    event = clean_agent_event(data)
+                    if event is None:
+                        self._respond(400, "invalid agent event")
+                        return
+                    GLib.idle_add(service._deliver_agent_event, event)
                     self._respond(202, "agent event accepted")
                     return
                 title = data.get("title")
@@ -241,9 +321,20 @@ class WebhookService:
             self.on_message(app, title, body)
         return GLib.SOURCE_REMOVE
 
-    def _deliver_agent(self, agent: str, state: str, message: str):
-        if not self._stopped and self.on_agent_event is not None:
-            self.on_agent_event(agent, state, message)
+    def _deliver_agent_event(self, event: dict):
+        if self._stopped:
+            return GLib.SOURCE_REMOVE
+        if self.on_agent_session is not None:
+            try:
+                self.on_agent_session(event)
+            except Exception:  # noqa: BLE001 - a bad hook must not kill the loop
+                logging.getLogger(__name__).exception("Agent session update failed")
+        if self.on_agent_event is not None:
+            self.on_agent_event(
+                event.get("agent", "Agent"),
+                event.get("state", "active"),
+                event.get("message", ""),
+            )
         return GLib.SOURCE_REMOVE
 
     def stop(self):

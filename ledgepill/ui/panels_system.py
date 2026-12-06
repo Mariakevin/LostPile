@@ -6,8 +6,10 @@ from gi.repository import GLib, Gtk, Pango
 
 from ledgepill.ui.panel_shared import (
     _badge,
+    _clear_children,
     _icon_btn,
     _section_card,
+    _set_css_class,
 )
 
 
@@ -25,6 +27,8 @@ class ConnectivityPanel(Gtk.Box):
         self._pending_ssid = ""
         self._fb_timer = 0
         self._last_snap = None
+        self._sig_conns: list[tuple[object, int]] = []
+        self._bt_conns: list[tuple[object, int]] = []
 
         self.connect("destroy", lambda *_: self._cleanup())
 
@@ -184,15 +188,36 @@ class ConnectivityPanel(Gtk.Box):
                 "wifi-enabled",
                 "wifi-list-changed",
             ):
-                self.network.connect(sig, lambda *_: self.refresh())
-            self.network.connect("wifi-action-done", self._on_wifi_action_done)
+                self._sig_conns.append(
+                    (self.network, self.network.connect(sig, lambda *_: self.refresh()))
+                )
+            self._sig_conns.append(
+                (
+                    self.network,
+                    self.network.connect("wifi-action-done", self._on_wifi_action_done),
+                )
+            )
         if self.bluetooth is not None:
             for sig in ("changed", "synced", "adapter-changed"):
-                self.bluetooth.connect(sig, lambda *_: self.refresh())
+                self._bt_conns.append(
+                    (
+                        self.bluetooth,
+                        self.bluetooth.connect(sig, lambda *_: self.refresh()),
+                    )
+                )
         if self.kde is not None:
-            self.kde.connect("changed", lambda *_: self.refresh())
+            self._sig_conns.append(
+                (self.kde, self.kde.connect("changed", lambda *_: self.refresh()))
+            )
+
+    def _disconnect_bt_signals(self):
+        for svc, hid in self._bt_conns:
+            if hasattr(svc, "disconnect") and hid:
+                svc.disconnect(hid)
+        self._bt_conns.clear()
 
     def set_bluetooth_service(self, bt_svc):
+        self._disconnect_bt_signals()
         self.bluetooth = bt_svc
         self.bt_pwr_btn.set_visible(bt_svc is not None)
         self.bt_scan_btn.set_visible(bt_svc is not None)
@@ -200,13 +225,20 @@ class ConnectivityPanel(Gtk.Box):
         self.set_visible(self.wifi_card.get_visible() or self.bt_card.get_visible())
         if bt_svc is not None:
             for sig in ("changed", "synced", "adapter-changed"):
-                bt_svc.connect(sig, lambda *_: self.refresh())
+                self._bt_conns.append(
+                    (bt_svc, bt_svc.connect(sig, lambda *_: self.refresh()))
+                )
         self.refresh()
 
     def _cleanup(self):
         if self._fb_timer:
             GLib.source_remove(self._fb_timer)
             self._fb_timer = 0
+        self._disconnect_bt_signals()
+        for svc, hid in self._sig_conns:
+            if hasattr(svc, "disconnect") and hid:
+                svc.disconnect(hid)
+        self._sig_conns.clear()
         if self.bluetooth is not None and hasattr(self.bluetooth, "stop_discovery"):
             self.bluetooth.stop_discovery()
 
@@ -215,10 +247,7 @@ class ConnectivityPanel(Gtk.Box):
             (self.wifi_card, self._wifi_open),
             (self.bt_card, self._bt_open),
         ):
-            if active:
-                card.add_css_class("conn-card--active")
-            else:
-                card.remove_css_class("conn-card--active")
+            _set_css_class(card, "conn-card--active", active)
 
     def collapse_drawers(self):
         self._wifi_open = False
@@ -337,10 +366,7 @@ class ConnectivityPanel(Gtk.Box):
         # Network header & drawer summary
         if self.network is not None:
             w_en = bool(self.network.wifi_enabled)
-            if w_en:
-                self.wifi_pwr_btn.add_css_class("conn-icon-btn--active")
-            else:
-                self.wifi_pwr_btn.remove_css_class("conn-icon-btn--active")
+            _set_css_class(self.wifi_pwr_btn, "conn-icon-btn--active", w_en)
             if self.network.connected:
                 self.wifi_title_lbl.set_label(self.network.name or "Wi-Fi")
                 parts = []
@@ -361,10 +387,7 @@ class ConnectivityPanel(Gtk.Box):
         if self.bluetooth is not None:
             bt_on = bool(self.bluetooth.powered)
             disc = bool(getattr(self.bluetooth, "discovering", False))
-            if bt_on:
-                self.bt_pwr_btn.add_css_class("conn-icon-btn--active")
-            else:
-                self.bt_pwr_btn.remove_css_class("conn-icon-btn--active")
+            _set_css_class(self.bt_pwr_btn, "conn-icon-btn--active", bt_on)
             if self.bluetooth.connected and self.bluetooth.device:
                 self.bt_title_lbl.set_label(self.bluetooth.device)
                 sub = (
@@ -420,8 +443,7 @@ class ConnectivityPanel(Gtk.Box):
             return
         self._last_snap = snap
 
-        while (c := self.wifi_box.get_first_child()) is not None:
-            self.wifi_box.remove(c)
+        _clear_children(self.wifi_box)
         if self.network is not None:
             nets = list(getattr(self.network, "wifi_networks", []))
             if not self.network.wifi_enabled:
@@ -467,8 +489,7 @@ class ConnectivityPanel(Gtk.Box):
                     row.append(btn)
                     self.wifi_box.append(row)
 
-        while (c := self.bt_box.get_first_child()) is not None:
-            self.bt_box.remove(c)
+        _clear_children(self.bt_box)
         has_bt = False
         if self.bluetooth is not None:
             for d in self.bluetooth.devices():

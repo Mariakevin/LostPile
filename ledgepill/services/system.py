@@ -44,6 +44,7 @@ class SystemService(GObject.Object):
         self._nvidia_smi = shutil.which("nvidia-smi")
         self._rocm_smi = shutil.which("rocm-smi")
         self._gpu_busy = False
+        self._gpu_gen = 0
         self._gpu_util: int | None = None
         self._gpu_temp: float | None = None
         self._stopped = False
@@ -63,6 +64,8 @@ class SystemService(GObject.Object):
 
     def stop(self):
         self._stopped = True
+        self._gpu_gen += 1
+        self._gpu_busy = False
         if self._prime_timer:
             GLib.source_remove(self._prime_timer)
             self._prime_timer = 0
@@ -103,7 +106,7 @@ class SystemService(GObject.Object):
 
     def _read_fps(self) -> int | None:
         fps_path = os.path.join(config.CACHE_DIR, "fps")
-        for path in (os.environ.get("LOST_ISLAND_FPS_FILE", ""), fps_path):
+        for path in (os.environ.get("LEDGE_PILL_FPS_FILE", ""), fps_path):
             if not path or not os.path.isfile(path):
                 continue
             try:
@@ -120,6 +123,8 @@ class SystemService(GObject.Object):
         return None
 
     def _sample(self, emit: bool = True):
+        if self._stopped:
+            return False
         data = {
             "cpu": 0,
             "ram": 0,
@@ -145,7 +150,7 @@ class SystemService(GObject.Object):
             if self._prev_total:
                 dt = total - self._prev_total
                 di = idle - self._prev_idle
-                cpu = max(0, min(100, round(100 * (dt - di) / dt))) if dt else 0
+                cpu = max(0, min(100, round(100 * (dt - di) / dt))) if dt > 0 else 0
             self._prev_total, self._prev_idle = total, idle
             data["cpu"] = cpu
 
@@ -264,7 +269,10 @@ class SystemService(GObject.Object):
 
         if (self._nvidia_smi or self._rocm_smi) and not self._gpu_busy:
             self._gpu_busy = True
-            threading.Thread(target=self._poll_gpu, daemon=True).start()
+            gpu_gen = self._gpu_gen
+            threading.Thread(
+                target=self._poll_gpu, args=(gpu_gen,), daemon=True
+            ).start()
         elif not self._nvidia_smi and not self._rocm_smi and data["gpu"] is None:
             for path in sorted(
                 glob.glob("/sys/class/drm/card*/device/gpu_busy_percent")
@@ -281,7 +289,7 @@ class SystemService(GObject.Object):
             self.emit("changed", data)
         return True
 
-    def _poll_gpu(self):
+    def _poll_gpu(self, gpu_gen: int | None = None):
         util: int | None = None
         temp: float | None = None
         try:
@@ -325,10 +333,11 @@ class SystemService(GObject.Object):
             pass
 
         def finish():
-            if self._stopped:
-                self._gpu_busy = False
+            if gpu_gen is not None and gpu_gen != self._gpu_gen:
                 return False
             self._gpu_busy = False
+            if self._stopped:
+                return False
             self._gpu_util = util
             self._gpu_temp = temp
             return False

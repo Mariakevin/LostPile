@@ -49,6 +49,7 @@ class Island(Gtk.Box):
         productivity=None,
         todos=None,
         calendar=None,
+        agents=None,
         on_dnd_change=None,
         on_expand_change=None,
         on_mascot_active=None,
@@ -116,6 +117,7 @@ class Island(Gtk.Box):
             lyrics=lyrics,
             todos=todos,
             calendar=calendar,
+            agents=agents,
             on_dnd_change=on_dnd_change,
             on_settings=on_settings,
         )
@@ -411,7 +413,7 @@ class Island(Gtk.Box):
         activity.setter(*activity.args)
         self.stack.set_visible_child_name("peek")
         self._cancel_peek_timer()
-        ms = int(float(self.cfg.get("peek_seconds", 2.2)) * 1000)
+        ms = max(200, int(float(self.cfg.get("peek_seconds", 2.2)) * 1000))
         self._peek_timeout = GLib.timeout_add(ms, self._peek_done)
 
     def _peek_done(self):

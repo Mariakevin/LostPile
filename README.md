@@ -1,14 +1,14 @@
 <h1 align="center">LedgePill</h1>
 
 <p align="center">
-  <b>The iPhone's Dynamic Island — rebuilt natively for every screen you own.</b><br>
+  <b>The iPhone's Dynamic Island — rebuilt natively for your Linux desktop.</b><br>
   A little black island lives at the top of your screen. It breathes with your music,<br>
   peeks when something happens, and blooms into a full card when you ask.<br>
   <i>Fluid. Native. Light on your battery.</i>
 </p>
 
 <p align="center">
-  Linux &nbsp;·&nbsp; Windows &nbsp;·&nbsp; Android &nbsp;&nbsp;|&nbsp;&nbsp; v1.0.0 &nbsp;·&nbsp; MIT
+  Linux &nbsp;·&nbsp; GTK4 &nbsp;·&nbsp; Wayland &nbsp;&nbsp;|&nbsp;&nbsp; v1.0.0 &nbsp;·&nbsp; MIT
 </p>
 
 <p align="center">
@@ -27,9 +27,7 @@ ledge-pill                                        # run it
 systemctl --user enable --now ledge-pill.service  # keep it
 ```
 
-Package-manager installs for Arch, Debian/Ubuntu and Fedora, plus the Windows
-and Android builds, are in [Install](#install) and
-[Windows and Android](#windows-and-android).
+Package-manager installs for Arch, Debian/Ubuntu and Fedora are in [Install](#install).
 
 ---
 
@@ -40,17 +38,17 @@ and Android builds, are in [Install](#install) and
 | [What is LedgePill?](#what-is-ledgepill) | [Light on your battery](#light-on-your-battery--by-architecture) |
 | [Feature tour](#feature-tour) | [Architecture](#architecture) |
 | [Install](#install) | [Configuration](#configuration) |
-| [Windows and Android](#windows-and-android) | [CLI](#cli) |
-| [FAQ](#faq) | [Hacking](#hacking) |
-| [License](#license) | [Design system](#design-system) |
+| [CLI](#cli) | [Hacking](#hacking) |
+| [FAQ](#faq) | [Design system](#design-system) |
+| [License](#license) | |
 
 ---
 
 ## What is LedgePill?
 
-LedgePill is a **native, cross-platform Dynamic Island** — the small, animated pill that lives at the top of your screen and reacts to everything: music, volume, battery, notifications, network, Bluetooth, weather, your Pomodoro timer, even your AI assistant.
+LedgePill is a **native Dynamic Island for the Linux desktop** — the small, animated pill that lives at the top of your screen and reacts to everything: music, volume, battery, notifications, network, Bluetooth, weather, your Pomodoro timer, even your AI assistant.
 
-It is **one open-source project** with the same design language on every platform, built with **zero web runtimes** — GTK4 on Linux, WPF on Windows, Kotlin on Android. No Electron. No web views. Just native widgets and a shared aesthetic.
+Built with **GTK4, Libadwaita, and Wayland layer-shell** with **zero web runtimes**. No Electron. No web views. Just native Linux widgets, D-Bus signals, and Cairo drawing.
 
 > Most of the time it's a quiet pill with the clock. Play some music and it picks up the track. Touch your volume keys and it becomes an OSD. Plug in the charger, connect your earbuds, switch Wi-Fi, or get a notification and it **peeks** to tell you — then melts back into a pill. Click it and it **blooms** into a full card.
 
@@ -58,9 +56,9 @@ It is **one open-source project** with the same design language on every platfor
 
 | | |
 |---|---|
-| **What it is** | A Dynamic Island for your desktop — pill, peeks and a full card |
-| **Platforms** | Linux (flagship) · Windows · Android (beta) |
-| **Built with** | GTK4 · WPF (.NET 10) · Kotlin — no Electron, no web views |
+| **What it is** | A Dynamic Island for your Linux desktop — pill, peeks and a full card |
+| **Platform** | Linux (Wayland layer-shell + floating fallback) |
+| **Built with** | Python 3.11+ · GTK4 · Libadwaita — no Electron, no web views |
 | **Footprint** | ≈ 0.2 % idle CPU, ≈ 110 MB PSS on KDE Plasma / Wayland |
 | **Install** | Arch, Debian/Ubuntu, Fedora, or one script |
 | **License** | MIT |
@@ -104,6 +102,7 @@ Current conditions in the card, fetched only when you open it (and at most every
 - Mirrored **passively** from the session bus — your normal notification daemon keeps working untouched.
 - Suppress peeks with **Do Not Disturb**; filter named applications.
 - Up to 50 notifications persisted locally with **owner-only file permissions**; *Clear* removes them.
+- Buttons attached to a notification (e.g. **Reply**, **Open**) are invoked on the notification daemon; actions that only re-open a notification are hidden.
 
 ### 📡 Webhook messages
 Authenticated local scripts send a short message to the island through a **loopback-only HTTP endpoint**. Bearer token stored with owner-only permissions in `$XDG_DATA_HOME/ledge-pill/webhook-token`.
@@ -126,6 +125,11 @@ Local **Ollama** or **LM Studio**, with optional **Claude, Gemini, OpenRouter**.
 
 ### 👨‍💻 Developer activity
 Reports detected **Claude Code, Codex, Aider, OpenCode, and Goose** processes, along with builds and package installs. Detection is limited to processes owned by the current user and shows tool names **without retaining or displaying prompts or command text**.
+
+### 🤖 Coding agents
+
+Optional **agent sessions** (opt-in via `coding_agents`) list live processes and their current state in the expanded card.
+Tool approvals are opt-in too: with `agent_approvals` enabled, agent hooks can ask **Allow / Deny / Always / Deny for this session** on the island's card instead of running silently. Command text is only shown if `agent_show_commands` is enabled, and the request blocks the hook until you answer (or `agent_approval_timeout` seconds pass).
 
 ### 🍅 Pomodoro & tasks
 - A 25-minute focus timer; while it runs, the countdown rides along in the pill. Optional automatic cycles add 5-minute breaks and a 15-minute break after every fourth focus round.
@@ -218,7 +222,6 @@ Single instance. Layer surface anchors to the top edge and hugs the island exact
 | **Debian 12+ / Ubuntu 24.04+** | `.deb` from [Releases](https://github.com/Mariakevin/LedgePill/releases) |
 | **Fedora** | `.rpm` from [Releases](https://github.com/Mariakevin/LedgePill/releases) |
 | **Any distro** | `packaging/install.sh` |
-| **Windows / Android** | See [below](#windows-and-android) |
 
 ### Arch Linux
 
@@ -264,37 +267,6 @@ On GNOME Wayland (no layer-shell for apps) it falls back to a plain floating win
 
 ---
 
-## Windows and Android
-
-Native companion apps live in this repo — same island, same design language,
-built per-platform with **zero web runtimes**. They cover the core feature set
-(clock + media) and are **beta**: CI-built, less battle-tested than the
-Linux flagship.
-
-| Platform | Stack | Media source | Get it |
-|---|---|---|---|
-| Windows 10/11 (x64) | WPF (.NET 10) | system media session (SMTC) | `LedgePill.exe` from [Releases](https://github.com/Mariakevin/LedgePill/releases) |
-| Android 8+ | Kotlin | any media session | `app-release.apk` from [Releases](https://github.com/Mariakevin/LedgePill/releases) |
-
-The Android app hugs the display cutout like the real thing, cycles pill
-faces on tap/swipe (lyrics included), and has its own settings screen.
-Sideload notes: the APK is self-signed, so Play Protect shows an "unknown
-developer" prompt — choose *Install anyway*. On Android 13+ the
-notification-access toggle is locked for sideloaded apps until you open
-*App info → ⋮ → Allow restricted settings*; the app walks you through it.
-
-Build notes for each live in [`windows/`](windows/) and
-[`android/`](android/).
-
-Privacy policy: https://mariakevin.github.io/LedgePill/privacy.html (required for the Google Play listing).
-Play Store track is in progress; an AAB is now built in CI on tags.
-
-Windows release binaries are currently unsigned. Windows may show
-a SmartScreen warning. Download binaries only from the project's official
-Releases page.
-
----
-
 ## Configuration
 
 Everything is editable from the settings window; the JSON at
@@ -314,12 +286,19 @@ Everything is editable from the settings window; the JSON at
 | `clock_24h` | `true` | 24-hour clock |
 | `pill_battery` | `true` | battery in the pill while charging or below 30% |
 | `peek_seconds` | `2.2` | how long peeks stay up |
-| `modules` | all on | toggleable modules: `assistant`, `battery`, `bluetooth`, `brightness`, `clipboard`, `desktop`, `feeds`, `kdeconnect`, `launcher`, `lyrics`, `music`, `network`, `notifications`, `ollama`, `privacy`, `system`, `toggles`, `volume_osd`, `weather` |
+| `modules` | all on | toggleable modules: `assistant`, `battery`, `bluetooth`, `brightness`, `clipboard`, `desktop`, `feeds`, `kdeconnect`, `lyrics`, `music`, `network`, `notifications`, `ollama`, `privacy`, `system`, `todos`, `toggles`, `volume_osd`, `weather`, `calendar`, `camera_mirror`, `coding_agents` |
 | `weather_city` | `""` | wttr.in place name; empty = automatic |
 | `feeds` | `[]` | RSS/Atom or JSON feed objects (`name`, `type`, `url`) |
 | `do_not_disturb` | `false` | keep notifications in history without showing peeks |
 | `notification_blocklist` | `[]` | notification application names to ignore |
 | `webhook_port` | `17334` | loopback port for authenticated local notification scripts |
+| `coding_agents` | `true` | track coding-agent sessions in the card |
+| `agent_approvals` | `false` | let agent hooks ask for permission inside the island |
+| `agent_show_commands` | `false` | show the exact command being approved |
+| `agent_auto_expand` | `true` | expand the island when an approval prompt appears |
+| `agent_approval_timeout` | `120` | seconds before an unanswered approval is denied |
+| `shortcuts_enabled` | `true` | bind the built-in global shortcuts through the XDG GlobalShortcuts portal |
+| `shortcuts` | see below | portal key bindings: `{"toggle": "Super+I", "dnd": "Super+Shift+D", "lock": "Super+Shift+L"}` |
 | `ai_provider` | `"ollama"` | AI assistant backend: local Ollama/LM Studio or a remote API |
 | `ai_model` | `""` | Optional model name override; otherwise the first available local model is used |
 | `ai_system_control` | `false` | opt in to sharing live device context and enabling assistant controls |
@@ -362,6 +341,59 @@ curl --fail --silent -H "Authorization: Bearer $TOKEN" -H "Content-Type: applica
   http://127.0.0.1:17334/notify
 ```
 
+### Agent sessions
+
+Report what a coding agent is doing through the same loopback endpoint:
+
+```bash
+curl --fail --silent -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"agent":"Codex","state":"working","message":"Editing files","session":"s1","project":"api","tool":"Read"}' \
+  http://127.0.0.1:17334/agent
+```
+
+### Agent approvals
+
+Approval is opt-in (`"agent_approvals": true` in the config). When enabled, an
+agent hook POSTs the tool it wants to run and blocks until the island answers:
+
+```bash
+curl --fail --silent -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"session":"s1","agent":"Claude Code","tool":"Bash","detail":"rm -rf build","command":"rm -rf build"}' \
+  http://127.0.0.1:17334/agent/approval
+```
+
+The island shows an approval prompt with **Allow**, **Always** (for the session),
+**Deny**, or **Deny for this session**. A timeout (`agent_approval_timeout`
+seconds, default 120) denies unanswered requests, and the command is only shown
+when `agent_show_commands` is enabled.
+
+Claude Code `PreToolUse` hooks can use the bundled bridge
+(`scripts/ledge-pill-approval-hook.py`) to do this automatically:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /path/to/ledge-pill/scripts/ledge-pill-approval-hook.py"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+### Global shortcuts
+
+The built-in **show/hide island**, **toggle Do Not Disturb**, and **lock**
+shortcuts are provided through the XDG GlobalShortcuts portal (KDE, GNOME 48+).
+They are bound from the "Global shortcuts" group in the settings window.
+
 ---
 
 ## CLI
@@ -394,35 +426,20 @@ published at <https://mariakevin.github.io/LedgePill/>.
 
 ## FAQ
 
-### Can I get the iPhone Dynamic Island on Android?
-
-Yes — that's the Android app in this repo: a floating island pill that hugs
-the punch-hole camera, shows your music with animated EQ bars and synced
-lyrics, mirrors notifications, and expands into a media card. It works on
-any Android 8+ phone; no root, no launcher change. Grab the APK from
-[Releases](https://github.com/Mariakevin/LedgePill/releases).
-
 ### Is there a Dynamic Island for Linux?
 
-That's the flagship here: a native GTK4 + layer-shell island for KDE
-Plasma, Hyprland, Sway and any wlr compositor — Apple-style pill morphs,
-MPRIS media controls, volume OSD, notification peeks, all measured at
-~0.2 % idle CPU. Arch, Debian/Ubuntu and Fedora packages are in
+Yes — LedgePill is a native GTK4 + layer-shell island for KDE Plasma,
+Hyprland, Sway and any wlr compositor — Apple-style pill morphs, MPRIS media
+controls, volume OSD, notification peeks, all measured at ~0.2 % idle CPU.
+Arch, Debian/Ubuntu and Fedora packages are in
 [Releases](https://github.com/Mariakevin/LedgePill/releases).
-
-### Does it work on Windows 11?
-
-Yes — a native companion (WPF on Windows) with the same
-look: clock pill, now-playing with album art, media controls. It is
-prebuilt on every release.
 
 ### How is this different from the notch / punch hole "island" apps?
 
-LedgePill is one open-source project with the same design language on
-every platform, it's fully native (no Electron, no web views), and the
-Linux version uses DBus notifications for most system events, with small
-periodic checks for desktop activity and privacy indicators. CPU and RAM
-sampling runs only while the expanded card is open.
+LedgePill is built natively for Linux (no Electron, no web views) and uses
+DBus notifications for most system events, with small periodic checks for
+desktop activity and privacy indicators. CPU and RAM sampling runs only while
+the expanded card is open.
 
 ---
 

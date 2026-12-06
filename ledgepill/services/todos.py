@@ -95,9 +95,9 @@ class TodoService(GObject.Object):
             parent = os.path.dirname(self.storage_path)
             os.makedirs(parent or ".", mode=0o700, exist_ok=True)
             tmp = self.storage_path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(self.items[:MAX_TODOS], f, ensure_ascii=False)
-            os.chmod(tmp, 0o600)
             os.replace(tmp, self.storage_path)
         except OSError:
             pass
