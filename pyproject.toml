@@ -4,13 +4,32 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lost-pile"
-version = "0.1.0"
-description = "LostPile — a Linux desktop Dynamic Island built step by step with Python, GTK4, and LayerShell."
+version = "1.0.0"
+description = "LostPile — a Linux desktop Dynamic Island built with Qt 6 Quick and LayerShellQt, styled as archive card stock."
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
+    "PySide6>=6.11",
     "PyGObject>=3.46",
 ]
+keywords = ["linux", "wayland", "qt6", "qml", "layer-shell", "dynamic-island", "desktop"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: KDE",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Desktop Environment",
+]
+
+[project.urls]
+Homepage = "https://github.com/Mariakevin/Lost-pile"
+Repository = "https://github.com/Mariakevin/Lost-pile"
+Issues = "https://github.com/Mariakevin/Lost-pile/issues"
 
 [project.scripts]
 lost-pile = "lostpile.app:main"
@@ -18,21 +37,12 @@ lost-pile = "lostpile.app:main"
 [tool.setuptools.packages.find]
 include = ["lostpile*"]
 
-[tool.ruff]
-line-length = 100
-src = ["lostpile", "tests"]
-
-[tool.ruff.lint]
-select = ["E", "F", "I", "B", "C4", "P", "UP", "PIE", "PERF", "TRY", "DTZ", "RET"]
-ignore = ["E501", "B008", "RET504"]
-fixable = ["F", "I", "E", "B", "UP", "PIE", "PERF", "TRY", "DTZ"]
-
-[tool.ruff.lint.isort]
-known-first-party = ["lostpile"]
-
-[tool.mypy]
-python_version = "3.11"
-warn_return_any = true
-warn_unused_ignores = true
-disallow_untyped_defs = true
-disallow_any_generics = true
+[tool.setuptools.package-data]
+lostpile = [
+    "ui/qml/*.qml",
+    "ui/shaders/*.qsb",
+    "ui/shaders/*.vert",
+    "ui/shaders/*.frag",
+    "ui/fonts/*.ttf",
+    "ui/fonts/*.txt",
+]

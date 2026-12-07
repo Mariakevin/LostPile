@@ -1,0 +1,15 @@
+[Unit]
+Description=LostPile Desktop Dynamic Island
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+Type=dbus
+BusName=io.github.lostpile.LostPile
+ExecStart=/usr/bin/env lost-pile
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

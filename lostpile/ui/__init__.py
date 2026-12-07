@@ -1,9 +1,9 @@
-"""GTK4 + LayerShell UI layer for LostPile."""
+"""Qt 6 Quick + LayerShellQt UI layer for LostPile."""
 
 from __future__ import annotations
 
-import gi
+from lostpile.ui.bridge import IslandController
+from lostpile.ui.settings import SettingsWindow
+from lostpile.ui.window import IslandWindow
 
-gi.require_version("Gdk", "4.0")
-gi.require_version("Gtk", "4.0")
-gi.require_version("Gtk4LayerShell", "1.0")
+__all__ = ["IslandController", "IslandWindow", "SettingsWindow"]

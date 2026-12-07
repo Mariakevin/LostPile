@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-VALID_MODES = ("pill", "expanded")
+VALID_MODES = ("pill", "peek", "expanded")
 
 
 class Spring:
@@ -96,10 +96,13 @@ class IslandState:
     def expand(self) -> bool:
         return self.set_mode("expanded")
 
+    def show_peek(self) -> bool:
+        return self.set_mode("peek")
+
     def collapse(self) -> bool:
         return self.set_mode("pill")
 
     def toggle(self) -> str:
-        nxt = "expanded" if self._mode == "pill" else "pill"
+        nxt = "pill" if self._mode == "expanded" else "expanded"
         self.set_mode(nxt)
         return nxt

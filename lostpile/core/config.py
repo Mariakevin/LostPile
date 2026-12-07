@@ -12,16 +12,32 @@ from pathlib import Path
 from lostpile import CLI_NAME
 
 VALID_LAYERS = ("top", "overlay")
-_HEX_COLOR_RE = re.compile("#[0-9a-fA-F]{6}")
+VALID_SHAPES = ("pill", "notch", "squircle", "slim")
+VALID_THEMES = ("liquid-glass", "obsidian", "frosted", "midnight")
+VALID_ACCENT_MODES = ("auto", "artwork", "system", "manual")
+VALID_MODULES = ("media", "battery", "osd", "notifications", "eyes")
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 DEFAULTS: dict = {
-    "margin_top": 6,
+    "margin_top": 0,
     "overlap_panel": True,
     "layer": "top",
+    "shape": "squircle",
     "monitor": "",
+    "theme": "liquid-glass",
     "opacity": 0.96,
     "clock_24h": True,
+    "accent_mode": "auto",
     "accent": "#ff9f0a",
+    "peek_seconds": 2.4,
+    "dnd": False,
+    "modules": {
+        "media": True,
+        "battery": True,
+        "osd": True,
+        "notifications": True,
+        "eyes": True,
+    },
 }
 
 
@@ -92,26 +108,45 @@ def normalize(raw: dict | object) -> dict:
     if not isinstance(raw, dict):
         return out
 
-    out["margin_top"] = _clamp_int(raw.get("margin_top"), DEFAULTS["margin_top"], 0, 200)
+    out["margin_top"] = _clamp_int(
+        raw.get("margin_top"), DEFAULTS["margin_top"], 0, 200
+    )
     out["overlap_panel"] = _as_bool(raw.get("overlap_panel"), DEFAULTS["overlap_panel"])
 
     layer = raw.get("layer")
     out["layer"] = layer if layer in VALID_LAYERS else DEFAULTS["layer"]
 
+    shape = raw.get("shape")
+    out["shape"] = shape if shape in VALID_SHAPES else DEFAULTS["shape"]
+
     monitor = raw.get("monitor")
     out["monitor"] = monitor.strip()[:64] if isinstance(monitor, str) else ""
+
+    theme = raw.get("theme")
+    out["theme"] = theme if theme in VALID_THEMES else DEFAULTS["theme"]
 
     out["opacity"] = round(
         _clamp_float(raw.get("opacity"), DEFAULTS["opacity"], 0.3, 1.0), 3
     )
     out["clock_24h"] = _as_bool(raw.get("clock_24h"), DEFAULTS["clock_24h"])
+
+    accent_mode = raw.get("accent_mode")
+    out["accent_mode"] = (
+        accent_mode if accent_mode in VALID_ACCENT_MODES else DEFAULTS["accent_mode"]
+    )
     out["accent"] = normalize_hex_color(raw.get("accent"), DEFAULTS["accent"])
+    out["peek_seconds"] = round(
+        _clamp_float(raw.get("peek_seconds"), DEFAULTS["peek_seconds"], 0.8, 8.0), 1
+    )
+    out["dnd"] = _as_bool(raw.get("dnd"), DEFAULTS["dnd"])
+
+    raw_modules = raw.get("modules")
+    if isinstance(raw_modules, dict):
+        for key in VALID_MODULES:
+            out["modules"][key] = _as_bool(
+                raw_modules.get(key), DEFAULTS["modules"][key]
+            )
     return out
-
-
-def to_json(cfg: dict | object) -> str:
-    """Serialize a normalized config to pretty JSON with a trailing newline."""
-    return json.dumps(normalize(cfg), indent=2) + "\n"
 
 
 def load(path: Path | str | None = None) -> dict:

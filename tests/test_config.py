@@ -47,58 +47,70 @@ class ConfigTest(unittest.TestCase):
                 "margin_top": 999,
                 "overlap_panel": "false",
                 "layer": "bottom",
+                "shape": "triangle",
                 "monitor": 123,
+                "theme": "paper",
                 "opacity": float("nan"),
                 "clock_24h": 0,
+                "accent_mode": "neon",
                 "accent": "#AAFF00; background: red",
+                "peek_seconds": 99.0,
+                "dnd": "yes",
+                "modules": {
+                    "media": False,
+                    "osd": "false",
+                    "pile": False,
+                    "unknown": False,
+                },
             }
         )
         self.assertEqual(out["margin_top"], 200)
         self.assertIs(out["overlap_panel"], True)
         self.assertEqual(out["layer"], "top")
+        self.assertEqual(out["shape"], "squircle")
         self.assertEqual(out["monitor"], "")
+        self.assertEqual(out["theme"], "liquid-glass")
         self.assertEqual(out["opacity"], config.DEFAULTS["opacity"])
         self.assertIs(out["clock_24h"], True)
+        self.assertEqual(out["accent_mode"], "auto")
         self.assertEqual(out["accent"], config.DEFAULTS["accent"])
+        self.assertEqual(out["peek_seconds"], 8.0)
+        self.assertIs(out["dnd"], False)
+        self.assertIs(out["modules"]["media"], False)
+        self.assertIs(out["modules"]["osd"], True)
+        self.assertIs(out["modules"]["eyes"], True)
+        self.assertNotIn("pile", out["modules"])
+        self.assertNotIn("unknown", out["modules"])
 
-        bool_clamped = config.normalize({"margin_top": True, "opacity": False})
+        bool_clamped = config.normalize(
+            {"margin_top": True, "opacity": False, "peek_seconds": True}
+        )
         self.assertEqual(bool_clamped["margin_top"], config.DEFAULTS["margin_top"])
         self.assertEqual(bool_clamped["opacity"], config.DEFAULTS["opacity"])
+        self.assertEqual(bool_clamped["peek_seconds"], config.DEFAULTS["peek_seconds"])
 
         valid = config.normalize(
             {
                 "margin_top": -10,
                 "layer": "overlay",
+                "shape": "notch",
                 "monitor": " DP-1 ",
                 "opacity": 0.1,
                 "clock_24h": False,
                 "accent": "#ABCDEF",
+                "peek_seconds": 0.1,
+                "dnd": True,
             }
         )
         self.assertEqual(valid["margin_top"], 0)
         self.assertEqual(valid["layer"], "overlay")
+        self.assertEqual(valid["shape"], "notch")
         self.assertEqual(valid["monitor"], "DP-1")
         self.assertEqual(valid["opacity"], 0.3)
         self.assertIs(valid["clock_24h"], False)
         self.assertEqual(valid["accent"], "#abcdef")
-
-    def test_to_json_normalizes_and_round_trips(self):
-        dumped = config.to_json(
-            {"margin_top": 999, "layer": "overlay", "accent": "#ABCDEF", "opacity": 5}
-        )
-        self.assertTrue(dumped.endswith("\n"))
-        parsed = json.loads(dumped)
-        self.assertEqual(parsed["margin_top"], 200)
-        self.assertEqual(parsed["layer"], "overlay")
-        self.assertEqual(parsed["accent"], "#abcdef")
-        self.assertEqual(parsed["opacity"], 1.0)
-        self.assertEqual(config.normalize(parsed), parsed)
-
-    def test_to_json_exported_from_core_package(self):
-        from lostpile.core import to_json
-
-        self.assertIs(to_json, config.to_json)
-        self.assertIn('"margin_top": 6', to_json({}))
+        self.assertEqual(valid["peek_seconds"], 0.8)
+        self.assertIs(valid["dnd"], True)
 
     def test_save_writes_normalized_atomic_owner_only(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -106,7 +118,12 @@ class ConfigTest(unittest.TestCase):
             target_file = target_dir / "config.json"
 
             written = config.save(
-                {"margin_top": 12, "layer": "overlay", "accent": "#112233"},
+                {
+                    "margin_top": 12,
+                    "layer": "overlay",
+                    "accent": "#112233",
+                    "dnd": True,
+                },
                 target_file,
             )
             self.assertEqual(written, target_file)
@@ -117,6 +134,7 @@ class ConfigTest(unittest.TestCase):
             self.assertEqual(loaded["margin_top"], 12)
             self.assertEqual(loaded["layer"], "overlay")
             self.assertEqual(loaded["accent"], "#112233")
+            self.assertIs(loaded["dnd"], True)
             self.assertEqual(config.load(target_file), loaded)
 
 

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=LostPile
+GenericName=Desktop Dynamic Island
+Comment=Top-edge Dynamic Island for Linux with archive card-stock styling, automatic accent color, media controls, and system peeks
+Exec=lost-pile
+Icon=io.github.lostpile.LostPile
+Terminal=false
+Categories=Utility;
+StartupNotify=false
+Keywords=dynamic island;wayland;media;osd;blur;accent;

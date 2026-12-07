@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.lostpile.LostPile</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>LostPile</name>
+  <summary>Top-edge Linux Dynamic Island in archive card stock with media, OSD peeks, and automatic accent</summary>
+  <developer id="io.github.lostpile">
+    <name>LostPile Contributors</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <description>
+    <p>
+      LostPile brings a spring-animated top-edge Dynamic Island to Linux Wayland
+      desktops, drawn as a sheet of archive card stock and built with Qt 6 Quick
+      and LayerShellQt. A surface shader adds fine paper grain, hairline rules,
+      and crisp paper shadows, and Instrument Serif and IBM Plex Mono ship with
+      the app so no font installation is required.
+    </p>
+    <ul>
+      <li>Card-stock surface in four stocks: Smoke (default, translucent warm charcoal), Card Stock (near-black opaque), Vellum (light paper), and Blueprint (cool slate)</li>
+      <li>Single automatic pill showing album art, track title, animated EQ, and a segmented battery gauge while music plays, or cursor-tracking mascot eyes that sleep when idle alongside the clock</li>
+      <li>Automatic accent color extracted from album artwork or synced from your desktop theme via XDG Desktop Portal, used only for stamps, meters, focus, and active states</li>
+      <li>Expanded state as a layered stack: a bottom sheet, an offset middle slip, and a front sheet with a folded dog-ear, plus a ticked scrubber, VU-style level bars, and receipt-style notification strips</li>
+      <li>Event-driven priority peeks for volume, brightness, battery, and passive notification mirroring</li>
+      <li>Preferences with lever switches, ruled sliders with ticks, stamp choices, square pickers, and keyboard focus rings</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.lostpile.LostPile.desktop</launchable>
+  <url type="homepage">https://github.com/Mariakevin/Lost-pile</url>
+  <provides>
+    <binary>lost-pile</binary>
+  </provides>
+  <releases>
+    <release version="1.0.0" date="2026-12-06">
+      <description>
+        <p>First public release of LostPile, drawn as an archive instrument: a card-stock surface shader with fine grain, hairline rules, and crisp paper shadows, plus a layered expanded card with a folded dog-ear corner.</p>
+        <p>Includes four stocks (Smoke, Card Stock, Vellum, Blueprint), four shapes (Capsule, Notch, Card, Slim), automatic artwork and desktop-theme accents, event-driven OSD, power, and notification peeks, and a redesigned Preferences window. Instrument Serif and IBM Plex Mono are bundled, so no font installation is required.</p>
+      </description>
+    </release>
+  </releases>
+</component>

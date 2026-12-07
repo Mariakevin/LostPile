@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux Qt6, LayerShell & GI runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            python3-pip python3-gi gir1.2-gdkpixbuf-2.0 \
+            qml6-module-qtquick qml6-module-qtquick-effects qml6-module-qtquick-controls \
+            liblayershellqtinterface6 desktop-file-utils appstream libxml2-utils
+          python3 -m pip install --break-system-packages "PySide6>=6.11"
+      - name: Compile and run unit tests
+        run: |
+          python3 -m compileall -q lostpile tests
+          QT_QPA_PLATFORM=offscreen python3 -m unittest discover tests -v
+          python3 -m lostpile --version
+          python3 -m lostpile --help
+      - name: Validate desktop metadata
+        run: |
+          desktop-file-validate data/io.github.lostpile.LostPile.desktop
+          xmllint --noout data/io.github.lostpile.LostPile.metainfo.xml
+          xmllint --noout data/io.github.lostpile.LostPile.svg
+          appstreamcli validate --no-net --explain data/io.github.lostpile.LostPile.metainfo.xml
